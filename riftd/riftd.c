@@ -36,10 +36,14 @@ struct rift_peer {
 	struct in_addr addr;
 	uint32_t tx_count;
 	uint32_t rx_count;
+	uint32_t rx_replay_drop_count;
 	uint32_t last_rx_node_id;
+	uint32_t last_rx_seq;
 	uint8_t last_rx_level;
 	time_t last_rx;
-	bool heard;
+	time_t up_since;
+	uint32_t state_changes;
+	bool is_up;
 };
 
 struct rift_ctx {
@@ -50,6 +54,7 @@ struct rift_ctx {
 	uint32_t local_node_id;
 	uint8_t local_level;
 	uint16_t hello_interval;
+	uint16_t hold_time;
 	uint32_t tx_seq;
 };
 
@@ -63,8 +68,20 @@ static struct rift_ctx rift = {
 	.local_node_id = 1,
 	.local_level = 0,
 	.hello_interval = 1,
+	.hold_time = 3,
 	.tx_seq = 0,
 };
+
+static void rift_peer_set_state(struct rift_peer *peer, bool up)
+{
+	if (peer->is_up == up)
+		return;
+
+	peer->is_up = up;
+	peer->state_changes++;
+	if (up)
+		peer->up_since = time(NULL);
+}
 
 static struct rift_peer *rift_peer_lookup(struct in_addr addr)
 {
@@ -143,10 +160,15 @@ static void rift_hello_timer(struct event *thread)
 	(void)thread;
 	struct listnode *node;
 	struct rift_peer *peer;
+	time_t now = time(NULL);
 
 	if (rift.sock >= 0) {
-		for (ALL_LIST_ELEMENTS_RO(rift.peers, node, peer))
+		for (ALL_LIST_ELEMENTS_RO(rift.peers, node, peer)) {
+			if (peer->is_up && peer->last_rx > 0 &&
+			    (now - peer->last_rx) > rift.hold_time)
+				rift_peer_set_state(peer, false);
 			(void)rift_send_hello_to(peer);
+		}
 	}
 
 	event_add_timer(master, rift_hello_timer, NULL, rift.hello_interval,
@@ -162,6 +184,7 @@ static void rift_rx_read(struct event *thread)
 		struct rift_hello_wire pkt;
 		ssize_t nread;
 		struct rift_peer *peer;
+		uint32_t rx_seq;
 
 		nread = recvfrom(rift.sock, &pkt, sizeof(pkt), 0,
 				 (struct sockaddr *)&src, &srclen);
@@ -182,11 +205,18 @@ static void rift_rx_read(struct event *thread)
 		if (!peer)
 			continue;
 
+		rx_seq = ntohl(pkt.tx_seq);
+		if (peer->rx_count > 0 && rx_seq <= peer->last_rx_seq) {
+			peer->rx_replay_drop_count++;
+			continue;
+		}
+
 		peer->rx_count++;
 		peer->last_rx_node_id = ntohl(pkt.node_id);
 		peer->last_rx_level = pkt.level;
+		peer->last_rx_seq = rx_seq;
 		peer->last_rx = time(NULL);
-		peer->heard = true;
+		rift_peer_set_state(peer, true);
 	}
 
 	event_add_read(master, rift_rx_read, NULL, rift.sock, &rift.t_read);
@@ -245,6 +275,11 @@ void rift_set_hello_interval(uint16_t interval)
 	rift.hello_interval = interval;
 }
 
+void rift_set_hold_time(uint16_t hold_time)
+{
+	rift.hold_time = hold_time;
+}
+
 int rift_peer_set(struct in_addr addr, bool present)
 {
 	struct rift_peer *peer;
@@ -276,6 +311,7 @@ void rift_show_status(struct vty *vty)
 	vty_out(vty, "  local-node-id: %" PRIu32 "\n", rift.local_node_id);
 	vty_out(vty, "  local-level: %u\n", rift.local_level);
 	vty_out(vty, "  hello-interval: %u\n", rift.hello_interval);
+	vty_out(vty, "  hold-time: %u\n", rift.hold_time);
 	vty_out(vty, "  lie-udp-port: %u\n", RIFT_LIE_UDP_PORT);
 	vty_out(vty, "  udp-socket: %s\n", rift.sock >= 0 ? "up" : "down");
 	vty_out(vty, "  configured-peers: %zu\n", peers);
@@ -300,14 +336,50 @@ void rift_show_neighbors(struct vty *vty)
 		inet_ntop(AF_INET, &peer->addr, addr, sizeof(addr));
 		vty_out(vty, "%-16s %-8s %-8" PRIu32 " %-8" PRIu32 " %-10" PRIu32
 		       " %-10u",
-			addr, peer->heard ? "Up" : "Down", peer->tx_count,
+			addr, peer->is_up ? "Up" : "Down", peer->tx_count,
 			peer->rx_count, peer->last_rx_node_id,
 			peer->last_rx_level);
 
-		if (peer->heard)
+		if (peer->is_up)
 			vty_out(vty, " last-heard=%lds ago\n",
 				(long)(now - peer->last_rx));
 		else
 			vty_out(vty, "\n");
+	}
+}
+
+void rift_show_neighbors_detail(struct vty *vty)
+{
+	struct listnode *node;
+	struct rift_peer *peer;
+	time_t now = time(NULL);
+	char addr[INET_ADDRSTRLEN];
+
+	if (!rift.peers || listcount(rift.peers) == 0) {
+		vty_out(vty, "No RIFT peers configured.\n");
+		return;
+	}
+
+	for (ALL_LIST_ELEMENTS_RO(rift.peers, node, peer)) {
+		inet_ntop(AF_INET, &peer->addr, addr, sizeof(addr));
+		vty_out(vty, "Peer %s\n", addr);
+		vty_out(vty, "  state: %s\n", peer->is_up ? "Up" : "Down");
+		vty_out(vty, "  tx-count: %" PRIu32 "\n", peer->tx_count);
+		vty_out(vty, "  rx-count: %" PRIu32 "\n", peer->rx_count);
+		vty_out(vty, "  rx-replay-drops: %" PRIu32 "\n",
+			peer->rx_replay_drop_count);
+		vty_out(vty, "  state-changes: %" PRIu32 "\n",
+			peer->state_changes);
+		vty_out(vty, "  remote-node-id: %" PRIu32 "\n",
+			peer->last_rx_node_id);
+		vty_out(vty, "  remote-level: %u\n", peer->last_rx_level);
+		vty_out(vty, "  last-rx-seq: %" PRIu32 "\n", peer->last_rx_seq);
+		if (peer->last_rx > 0)
+			vty_out(vty, "  last-heard: %lds ago\n",
+				(long)(now - peer->last_rx));
+		if (peer->is_up && peer->up_since > 0)
+			vty_out(vty, "  up-for: %lds\n",
+				(long)(now - peer->up_since));
+		vty_out(vty, "!\n");
 	}
 }

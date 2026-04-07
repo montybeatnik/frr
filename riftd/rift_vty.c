@@ -29,6 +29,17 @@ DEFUN(show_rift_neighbors, show_rift_neighbors_cmd, "show rift neighbors",
 	return CMD_SUCCESS;
 }
 
+DEFUN(show_rift_neighbors_detail, show_rift_neighbors_detail_cmd,
+      "show rift neighbors detail",
+      SHOW_STR
+      "RIFT information\n"
+      "RIFT peers and packet counters\n"
+      "Detailed peer state\n")
+{
+	rift_show_neighbors_detail(vty);
+	return CMD_SUCCESS;
+}
+
 DEFPY(rift_local_node_id, rift_local_node_id_cmd,
       "rift local-node-id (1-4294967295)$node_id",
       "RIFT global configuration\n"
@@ -58,6 +69,15 @@ DEFPY(rift_hello_interval, rift_hello_interval_cmd,
 	return CMD_SUCCESS;
 }
 
+DEFPY(rift_hold_time, rift_hold_time_cmd, "rift hold-time (1-180)$hold_time",
+      "RIFT global configuration\n"
+      "Set neighbor hold time\n"
+      "Seconds\n")
+{
+	rift_set_hold_time(hold_time);
+	return CMD_SUCCESS;
+}
+
 DEFPY(rift_peer, rift_peer_cmd, "[no] rift peer A.B.C.D$peer",
       NO_STR
       "RIFT global configuration\n"
@@ -74,9 +94,12 @@ void rift_vty_init(void)
 	install_element(ENABLE_NODE, &show_rift_status_cmd);
 	install_element(VIEW_NODE, &show_rift_neighbors_cmd);
 	install_element(ENABLE_NODE, &show_rift_neighbors_cmd);
+	install_element(VIEW_NODE, &show_rift_neighbors_detail_cmd);
+	install_element(ENABLE_NODE, &show_rift_neighbors_detail_cmd);
 
 	install_element(CONFIG_NODE, &rift_local_node_id_cmd);
 	install_element(CONFIG_NODE, &rift_local_level_cmd);
 	install_element(CONFIG_NODE, &rift_hello_interval_cmd);
+	install_element(CONFIG_NODE, &rift_hold_time_cmd);
 	install_element(CONFIG_NODE, &rift_peer_cmd);
 }

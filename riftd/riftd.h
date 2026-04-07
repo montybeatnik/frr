@@ -14,10 +14,12 @@ void rift_protocol_finish(void);
 void rift_set_local_node_id(uint32_t node_id);
 void rift_set_local_level(uint8_t level);
 void rift_set_hello_interval(uint16_t interval);
+void rift_set_hold_time(uint16_t hold_time);
 
 int rift_peer_set(struct in_addr addr, bool present);
 
 void rift_show_status(struct vty *vty);
 void rift_show_neighbors(struct vty *vty);
+void rift_show_neighbors_detail(struct vty *vty);
 
 #endif /* FRR_RIFTD_RIFTD_H */
