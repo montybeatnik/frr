@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#ifndef FRR_RIFTD_RIFTD_H
+#define FRR_RIFTD_RIFTD_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <netinet/in.h>
+
+struct vty;
+
+void rift_protocol_init(void);
+void rift_protocol_finish(void);
+
+void rift_set_local_node_id(uint32_t node_id);
+void rift_set_local_level(uint8_t level);
+void rift_set_hello_interval(uint16_t interval);
+
+int rift_peer_set(struct in_addr addr, bool present);
+
+void rift_show_status(struct vty *vty);
+void rift_show_neighbors(struct vty *vty);
+
+#endif /* FRR_RIFTD_RIFTD_H */

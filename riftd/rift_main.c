@@ -11,11 +11,13 @@
 #include "privs.h"
 #include "sigevent.h"
 
+#include "riftd/riftd.h"
 #include "riftd/rift_vty.h"
 
 DEFINE_MGROUP(RIFTD, "riftd");
 
 zebra_capabilities_t _caps_p[] = {
+	ZCAP_BIND,
 };
 
 struct zebra_privs_t rift_privs = {
@@ -43,6 +45,7 @@ static void sighup(void)
 static FRR_NORETURN void sigint(void)
 {
 	zlog_notice("Terminating on signal");
+	rift_protocol_finish();
 	frr_fini();
 	exit(0);
 }
@@ -110,6 +113,7 @@ int main(int argc, char **argv, char **envp)
 	}
 
 	master = frr_init();
+	rift_protocol_init();
 	rift_vty_init();
 
 	frr_config_fork();

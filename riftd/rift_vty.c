@@ -7,15 +7,64 @@
 #include "command.h"
 #include "vty.h"
 
+#include "riftd/riftd.h"
 #include "riftd/rift_vty.h"
+#include "riftd/rift_vty_clippy.c"
 
 DEFUN(show_rift_status, show_rift_status_cmd, "show rift status",
       SHOW_STR
       "RIFT information\n"
       "RIFT daemon status\n")
 {
-	vty_out(vty,
-		"RIFT daemon is running (scaffold phase; protocol behavior not implemented yet).\n");
+	rift_show_status(vty);
+	return CMD_SUCCESS;
+}
+
+DEFUN(show_rift_neighbors, show_rift_neighbors_cmd, "show rift neighbors",
+      SHOW_STR
+      "RIFT information\n"
+      "RIFT peers and packet counters\n")
+{
+	rift_show_neighbors(vty);
+	return CMD_SUCCESS;
+}
+
+DEFPY(rift_local_node_id, rift_local_node_id_cmd,
+      "rift local-node-id (1-4294967295)$node_id",
+      "RIFT global configuration\n"
+      "Set local node identifier\n"
+      "Node identifier\n")
+{
+	rift_set_local_node_id(node_id);
+	return CMD_SUCCESS;
+}
+
+DEFPY(rift_local_level, rift_local_level_cmd, "rift local-level (0-24)$level",
+      "RIFT global configuration\n"
+      "Set local RIFT level\n"
+      "RIFT level\n")
+{
+	rift_set_local_level(level);
+	return CMD_SUCCESS;
+}
+
+DEFPY(rift_hello_interval, rift_hello_interval_cmd,
+      "rift hello-interval (1-60)$interval",
+      "RIFT global configuration\n"
+      "Set hello transmit interval\n"
+      "Seconds\n")
+{
+	rift_set_hello_interval(interval);
+	return CMD_SUCCESS;
+}
+
+DEFPY(rift_peer, rift_peer_cmd, "[no] rift peer A.B.C.D$peer",
+      NO_STR
+      "RIFT global configuration\n"
+      "Configure a RIFT peer address\n"
+      "Peer IPv4 address\n")
+{
+	rift_peer_set(peer, !no);
 	return CMD_SUCCESS;
 }
 
@@ -23,4 +72,11 @@ void rift_vty_init(void)
 {
 	install_element(VIEW_NODE, &show_rift_status_cmd);
 	install_element(ENABLE_NODE, &show_rift_status_cmd);
+	install_element(VIEW_NODE, &show_rift_neighbors_cmd);
+	install_element(ENABLE_NODE, &show_rift_neighbors_cmd);
+
+	install_element(CONFIG_NODE, &rift_local_node_id_cmd);
+	install_element(CONFIG_NODE, &rift_local_level_cmd);
+	install_element(CONFIG_NODE, &rift_hello_interval_cmd);
+	install_element(CONFIG_NODE, &rift_peer_cmd);
 }

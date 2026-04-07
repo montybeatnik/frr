@@ -9,11 +9,17 @@ endif
 
 riftd_riftd_SOURCES = \
 	riftd/rift_main.c \
+	riftd/riftd.c \
 	riftd/rift_vty.c \
 	# end
 
 noinst_HEADERS += \
+	riftd/riftd.h \
 	riftd/rift_vty.h \
+	# end
+
+clippy_scan += \
+	riftd/rift_vty.c \
 	# end
 
 riftd_riftd_LDADD = lib/libfrr.la $(LIBCAP)
