@@ -226,6 +226,10 @@ options from the list below.
 
    Do not build fabricd.
 
+.. option:: --disable-riftd
+
+   Do not build riftd.
+
 .. option:: --enable-isis-topology
 
    Enable IS-IS topology generator.

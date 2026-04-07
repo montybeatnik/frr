@@ -127,6 +127,7 @@ These following options control the daemon's VTY (interactive command line) inte
       bfdd            2617
       fabricd         2618
       vrrpd           2619
+      riftd           2624
 
    Port 2607 is used for ospfd's Opaque LSA API.
 
@@ -160,4 +161,3 @@ frr supports optional dynamically loadable modules, although these can only be l
    Look for modules in the module-path directory instead of the default /usr/lib/frr/modules.  (This path is not affected by the -N option.)
 
 The list of loaded modules can be inspected at runtime with the show modules VTY command.
-

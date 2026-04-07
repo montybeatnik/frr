@@ -135,6 +135,7 @@ struct vtysh_client vtysh_client[] = {
 	{.name = "vrrpd", .flag = VTYSH_VRRPD},
 	{.name = "pathd", .flag = VTYSH_PATHD},
 	{.name = "pim6d", .flag = VTYSH_PIM6D},
+	{.name = "riftd", .flag = VTYSH_RIFTD},
 	{.name = "watchfrr", .flag = VTYSH_WATCHFRR},
 };
 

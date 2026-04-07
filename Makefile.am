@@ -197,6 +197,7 @@ include ospfd/subdir.am
 include ospf6d/subdir.am
 include ospfclient/subdir.am
 include isisd/subdir.am
+include riftd/subdir.am
 include nhrpd/subdir.am
 include ldpd/subdir.am
 include babeld/subdir.am
@@ -342,7 +343,7 @@ redistclean:
 	$(MAKE) distclean CONFIG_CLEAN_FILES="$(filter-out $(EXTRA_DIST), $(CONFIG_CLEAN_FILES))"
 
 indent:
-	tools/indent.py `find sharpd bgpd mgmtd eigrpd include isisd lib nhrpd ospf6d ospfd pimd qpb ripd vtysh zebra -name '*.[ch]' | grep -v include/linux`
+	tools/indent.py `find sharpd bgpd mgmtd eigrpd include isisd lib nhrpd ospf6d ospfd pimd qpb riftd ripd vtysh zebra -name '*.[ch]' | grep -v include/linux`
 
 if HAVE_GCOV
 

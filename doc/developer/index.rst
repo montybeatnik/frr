@@ -23,6 +23,7 @@ FRRouting Developer's Guide
    path
    pceplib
    link-state
+   rift-implementation-plan
    northbound/northbound
    sbfd
    zebra-neigh-api

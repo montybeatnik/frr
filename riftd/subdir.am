@@ -1,0 +1,19 @@
+#
+# riftd
+#
+
+if RIFTD
+sbin_PROGRAMS += riftd/riftd
+vtysh_daemons += riftd
+endif
+
+riftd_riftd_SOURCES = \
+	riftd/rift_main.c \
+	riftd/rift_vty.c \
+	# end
+
+noinst_HEADERS += \
+	riftd/rift_vty.h \
+	# end
+
+riftd_riftd_LDADD = lib/libfrr.la $(LIBCAP)

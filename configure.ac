@@ -797,6 +797,8 @@ AC_ARG_ENABLE([staticd],
   AS_HELP_STRING([--disable-staticd], [do not build staticd]))
 AC_ARG_ENABLE([fabricd],
   AS_HELP_STRING([--disable-fabricd], [do not build fabricd]))
+AC_ARG_ENABLE([riftd],
+  AS_HELP_STRING([--disable-riftd], [do not build riftd]))
 AC_ARG_ENABLE([vrrpd],
   AS_HELP_STRING([--disable-vrrpd], [do not build vrrpd]))
 AC_ARG_ENABLE([pathd],
@@ -1936,6 +1938,10 @@ AS_IF([test "$enable_fabricd" != "no"], [
   AC_DEFINE([HAVE_FABRICD], [1], [fabricd])
 ])
 
+AS_IF([test "$enable_riftd" != "no"], [
+  AC_DEFINE([HAVE_RIFTD], [1], [riftd])
+])
+
 AS_IF([test "$enable_vrrpd" != "no"], [
   AC_DEFINE([HAVE_VRRPD], [1], [vrrpd])
 ])
@@ -2825,6 +2831,7 @@ AM_CONDITIONAL([PBRD], [test "$enable_pbrd" != "no"])
 AM_CONDITIONAL([SHARPD], [test "$enable_sharpd" = "yes"])
 AM_CONDITIONAL([STATICD], [test "$enable_staticd" != "no"])
 AM_CONDITIONAL([FABRICD], [test "$enable_fabricd" != "no"])
+AM_CONDITIONAL([RIFTD], [test "$enable_riftd" != "no"])
 AM_CONDITIONAL([VRRPD], [test "$enable_vrrpd" != "no"])
 AM_CONDITIONAL([PATHD], [test "$enable_pathd" != "no"])
 AM_CONDITIONAL([PATHD_PCEP], [test "$enable_pathd" != "no"])
