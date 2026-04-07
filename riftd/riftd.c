@@ -214,8 +214,8 @@ void rift_protocol_finish(void)
 	struct listnode *next;
 	struct rift_peer *peer;
 
-	EVENT_OFF(rift.t_read);
-	EVENT_OFF(rift.t_hello);
+	event_cancel(&rift.t_read);
+	event_cancel(&rift.t_hello);
 
 	if (rift.sock >= 0) {
 		close(rift.sock);
