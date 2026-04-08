@@ -15,6 +15,7 @@
 #include "linklist.h"
 #include "log.h"
 #include "memory.h"
+#include "prefix.h"
 #include "vty.h"
 
 #include "riftd/rift_logic.h"
@@ -47,6 +48,22 @@ struct rift_tie_wire {
 	uint32_t lifetime;
 } __attribute__((packed));
 
+struct rift_tie_prefix_wire {
+	uint32_t magic;
+	uint8_t version;
+	uint8_t tie_type;
+	uint16_t level;
+	uint32_t originator;
+	uint32_t tie_nr;
+	uint32_t seq;
+	uint32_t lifetime;
+	uint32_t prefix;
+	uint8_t prefixlen;
+	uint8_t reserved0;
+	uint16_t reserved1;
+	uint32_t metric;
+} __attribute__((packed));
+
 struct rift_peer {
 	struct in_addr addr;
 	uint32_t tx_count;
@@ -71,8 +88,24 @@ struct rift_peer {
 	bool is_up;
 };
 
+struct rift_local_prefix {
+	struct prefix_ipv4 p;
+	uint32_t metric;
+	uint32_t seq;
+};
+
+struct rift_route {
+	struct prefix_ipv4 p;
+	uint32_t metric;
+	uint32_t originator;
+	bool self_originated;
+	time_t updated_at;
+};
+
 struct rift_ctx {
 	struct list *peers;
+	struct list *local_prefixes;
+	struct list *routes;
 	struct event *t_read;
 	struct event *t_hello;
 	int sock;
@@ -109,6 +142,9 @@ static struct rift_ctx rift = {
 static int rift_send_tie_to(const struct rift_tie *tie, struct rift_peer *peer);
 static void rift_flood_tie_northbound(const struct rift_tie *tie,
 				      const struct rift_peer *except_peer);
+static void rift_flood_tie_southbound(const struct rift_tie *tie,
+				      const struct rift_peer *except_peer);
+static void rift_routes_recompute(void);
 
 static void rift_peer_set_state(struct rift_peer *peer, bool up)
 {
@@ -136,6 +172,82 @@ rift_peer_set_lie_state(struct rift_peer *peer, enum rift_lie_state new_state,
 	rift_peer_set_state(peer, new_state == RIFT_LIE_THREE_WAY);
 }
 
+static uint32_t rift_prefix_tie_nr(const struct prefix_ipv4 *p)
+{
+	uint32_t addr = ntohl(p->prefix.s_addr);
+
+	return addr ^ ((uint32_t)p->prefixlen * 2654435761U);
+}
+
+static struct rift_local_prefix *
+rift_local_prefix_lookup(const struct prefix_ipv4 *p)
+{
+	struct listnode *node;
+	struct rift_local_prefix *lp;
+
+	for (ALL_LIST_ELEMENTS_RO(rift.local_prefixes, node, lp)) {
+		if (lp->p.prefixlen == p->prefixlen &&
+		    lp->p.prefix.s_addr == p->prefix.s_addr)
+			return lp;
+	}
+
+	return NULL;
+}
+
+static int rift_route_recompute_cb(const struct rift_tie *tie, void *arg)
+{
+	struct list *routes = arg;
+	struct rift_route *route;
+	struct listnode *node;
+	struct prefix_ipv4 incoming = {};
+
+	if (tie->key.type != RIFT_TIE_TYPE_PREFIX || !tie->has_prefix)
+		return 0;
+
+	incoming.family = AF_INET;
+	incoming.prefix = tie->prefix;
+	incoming.prefixlen = tie->prefixlen;
+	apply_mask_ipv4(&incoming);
+
+	for (ALL_LIST_ELEMENTS_RO(routes, node, route)) {
+		if (route->originator != tie->key.originator)
+			continue;
+		if (route->p.prefixlen != incoming.prefixlen)
+			continue;
+		if (route->p.prefix.s_addr != incoming.prefix.s_addr)
+			continue;
+
+		route->metric = tie->metric;
+		route->self_originated = tie->self_originated;
+		route->updated_at = tie->updated_at;
+		return 0;
+	}
+
+	route = XCALLOC(MTYPE_TMP, sizeof(*route));
+	route->p = incoming;
+	route->metric = tie->metric;
+	route->originator = tie->key.originator;
+	route->self_originated = tie->self_originated;
+	route->updated_at = tie->updated_at;
+	listnode_add(routes, route);
+	return 0;
+}
+
+static void rift_routes_recompute(void)
+{
+	struct listnode *node;
+	struct listnode *next;
+	struct rift_route *route;
+
+	if (!rift.routes)
+		return;
+
+	for (ALL_LIST_ELEMENTS(rift.routes, node, next, route))
+		XFREE(MTYPE_TMP, route);
+
+	rift_tie_db_foreach(&rift.tie_db, rift_route_recompute_cb, rift.routes);
+}
+
 static void rift_tie_self_update(void)
 {
 	/* RFC 9692 Section 6.3.4:
@@ -157,8 +269,52 @@ static void rift_tie_self_update(void)
 	enum rift_tie_update_action action;
 
 	(void)rift_tie_db_upsert(&rift.tie_db, &tie, &action);
-	if (action != RIFT_TIE_ACT_IGNORE)
+	if (action != RIFT_TIE_ACT_IGNORE) {
+		rift_routes_recompute();
 		rift_flood_tie_northbound(&tie, NULL);
+	}
+}
+
+static void rift_tie_prefix_self_update(const struct rift_local_prefix *lp)
+{
+	struct rift_tie tie = {
+		.key =
+			{
+				.originator = rift.local_node_id,
+				.type = RIFT_TIE_TYPE_PREFIX,
+				.tie_nr = rift_prefix_tie_nr(&lp->p),
+			},
+		.seq = lp->seq,
+		.lifetime = 1800,
+		.level = rift.local_level,
+		.has_prefix = true,
+		.prefix = lp->p.prefix,
+		.prefixlen = lp->p.prefixlen,
+		.metric = lp->metric,
+		.self_originated = true,
+		.updated_at = time(NULL),
+	};
+	enum rift_tie_update_action action;
+
+	(void)rift_tie_db_upsert(&rift.tie_db, &tie, &action);
+	if (action != RIFT_TIE_ACT_IGNORE) {
+		rift_routes_recompute();
+		rift_flood_tie_southbound(&tie, NULL);
+	}
+}
+
+static void rift_local_prefixes_reoriginate(void)
+{
+	struct listnode *node;
+	struct rift_local_prefix *lp;
+
+	if (!rift.local_prefixes)
+		return;
+
+	for (ALL_LIST_ELEMENTS_RO(rift.local_prefixes, node, lp)) {
+		lp->seq = ++rift.self_tie_seq;
+		rift_tie_prefix_self_update(lp);
+	}
 }
 
 static void rift_tie_remote_update(uint32_t node_id, uint8_t level, uint32_t seq,
@@ -184,8 +340,10 @@ static void rift_tie_remote_update(uint32_t node_id, uint8_t level, uint32_t seq
 	enum rift_tie_update_action action;
 
 	(void)rift_tie_db_upsert(&rift.tie_db, &tie, &action);
-	if (action != RIFT_TIE_ACT_IGNORE)
+	if (action != RIFT_TIE_ACT_IGNORE) {
+		rift_routes_recompute();
 		rift_flood_tie_northbound(&tie, source_peer);
+	}
 }
 
 static struct rift_peer *rift_peer_lookup(struct in_addr addr)
@@ -263,31 +421,54 @@ static int rift_send_hello_to(struct rift_peer *peer)
 static int rift_send_tie_to(const struct rift_tie *tie, struct rift_peer *peer)
 {
 	struct sockaddr_in dst = {};
-	struct rift_tie_wire pkt = {
-		.magic = htonl(RIFT_TIE_MAGIC),
-		.version = RIFT_TIE_VERSION,
-		.tie_type = (uint8_t)tie->key.type,
-		.level = htons(tie->level),
-		.originator = htonl(tie->key.originator),
-		.tie_nr = htonl(tie->key.tie_nr),
-		.seq = htonl(tie->seq),
-		.lifetime = htonl(tie->lifetime),
-	};
 	ssize_t rv;
 
 	dst.sin_family = AF_INET;
 	dst.sin_addr = peer->addr;
 	dst.sin_port = htons(RIFT_LIE_UDP_PORT);
 
-	rv = sendto(rift.sock, &pkt, sizeof(pkt), 0, (struct sockaddr *)&dst,
-		    sizeof(dst));
-	if (rv == (ssize_t)sizeof(pkt)) {
-		peer->tie_tx_count++;
-		rift.tie_flood_tx_count++;
-		return 0;
+	if (tie->key.type == RIFT_TIE_TYPE_PREFIX && tie->has_prefix) {
+		struct rift_tie_prefix_wire pkt = {
+			.magic = htonl(RIFT_TIE_MAGIC),
+			.version = RIFT_TIE_VERSION,
+			.tie_type = (uint8_t)tie->key.type,
+			.level = htons(tie->level),
+			.originator = htonl(tie->key.originator),
+			.tie_nr = htonl(tie->key.tie_nr),
+			.seq = htonl(tie->seq),
+			.lifetime = htonl(tie->lifetime),
+			.prefix = tie->prefix.s_addr,
+			.prefixlen = tie->prefixlen,
+			.reserved0 = 0,
+			.reserved1 = 0,
+			.metric = htonl(tie->metric),
+		};
+
+		rv = sendto(rift.sock, &pkt, sizeof(pkt), 0,
+			    (struct sockaddr *)&dst, sizeof(dst));
+		if (rv != (ssize_t)sizeof(pkt))
+			return -1;
+	} else {
+		struct rift_tie_wire pkt = {
+			.magic = htonl(RIFT_TIE_MAGIC),
+			.version = RIFT_TIE_VERSION,
+			.tie_type = (uint8_t)tie->key.type,
+			.level = htons(tie->level),
+			.originator = htonl(tie->key.originator),
+			.tie_nr = htonl(tie->key.tie_nr),
+			.seq = htonl(tie->seq),
+			.lifetime = htonl(tie->lifetime),
+		};
+
+		rv = sendto(rift.sock, &pkt, sizeof(pkt), 0,
+			    (struct sockaddr *)&dst, sizeof(dst));
+		if (rv != (ssize_t)sizeof(pkt))
+			return -1;
 	}
 
-	return -1;
+	peer->tie_tx_count++;
+	rift.tie_flood_tx_count++;
+	return 0;
 }
 
 static void rift_flood_tie_northbound(const struct rift_tie *tie,
@@ -303,6 +484,25 @@ static void rift_flood_tie_northbound(const struct rift_tie *tie,
 		if (except_peer && peer == except_peer)
 			continue;
 		if (!rift_should_flood_tie_to_neighbor(peer->direction, peer->is_up))
+			continue;
+		(void)rift_send_tie_to(tie, peer);
+	}
+}
+
+static void rift_flood_tie_southbound(const struct rift_tie *tie,
+				      const struct rift_peer *except_peer)
+{
+	struct listnode *node;
+	struct rift_peer *peer;
+
+	if (rift.sock < 0)
+		return;
+
+	for (ALL_LIST_ELEMENTS_RO(rift.peers, node, peer)) {
+		if (except_peer && peer == except_peer)
+			continue;
+		if (!rift_should_flood_prefix_tie_to_neighbor(peer->direction,
+							      peer->is_up))
 			continue;
 		(void)rift_send_tie_to(tie, peer);
 	}
@@ -327,7 +527,8 @@ static void rift_hello_timer(struct event *thread)
 			(void)rift_send_hello_to(peer);
 		}
 	}
-	(void)rift_tie_db_expire(&rift.tie_db, now);
+	if (rift_tie_db_expire(&rift.tie_db, now) > 0)
+		rift_routes_recompute();
 
 	event_add_timer(master, rift_hello_timer, NULL, rift.hello_interval,
 			&rift.t_hello);
@@ -413,36 +614,77 @@ static void rift_rx_read(struct event *thread)
 			struct rift_tie_wire pkt;
 			struct rift_tie tie;
 			enum rift_tie_update_action action;
+			uint8_t tie_type;
 
-			if (nread != (ssize_t)sizeof(pkt))
+			if ((size_t)nread < sizeof(pkt))
 				continue;
 
 			memcpy(&pkt, buf, sizeof(pkt));
 			if (pkt.version != RIFT_TIE_VERSION)
 				continue;
+			tie_type = pkt.tie_type;
 
 			tie.key.originator = ntohl(pkt.originator);
-			tie.key.type = pkt.tie_type;
+			tie.key.type = tie_type;
 			tie.key.tie_nr = ntohl(pkt.tie_nr);
 			tie.seq = ntohl(pkt.seq);
 			tie.lifetime = ntohl(pkt.lifetime);
 			tie.level = ntohs(pkt.level);
+			tie.has_prefix = false;
+			tie.prefix.s_addr = 0;
+			tie.prefixlen = 0;
+			tie.metric = 0;
 			tie.self_originated = false;
 			tie.updated_at = time(NULL);
 
+			if (tie_type == RIFT_TIE_TYPE_NODE) {
+				if (nread != (ssize_t)sizeof(pkt))
+					continue;
+			} else if (tie_type == RIFT_TIE_TYPE_PREFIX) {
+				struct rift_tie_prefix_wire prefix_pkt;
+
+				if (nread != (ssize_t)sizeof(prefix_pkt))
+					continue;
+				memcpy(&prefix_pkt, buf, sizeof(prefix_pkt));
+				if (prefix_pkt.prefixlen > IPV4_MAX_BITLEN)
+					continue;
+				tie.has_prefix = true;
+				tie.prefix.s_addr = prefix_pkt.prefix;
+				tie.prefixlen = prefix_pkt.prefixlen;
+				tie.metric = ntohl(prefix_pkt.metric);
+			} else {
+				continue;
+			}
+
 			peer->tie_rx_count++;
 			rift.tie_flood_rx_count++;
+
+			if (tie.lifetime == 0) {
+				if (rift_tie_db_remove(&rift.tie_db, &tie.key))
+					rift_routes_recompute();
+				if (tie.key.type == RIFT_TIE_TYPE_PREFIX)
+					rift_flood_tie_southbound(&tie, peer);
+				continue;
+			}
 
 			(void)rift_tie_db_upsert(&rift.tie_db, &tie, &action);
 			if (action == RIFT_TIE_ACT_IGNORE) {
 				peer->tie_rx_ignored_count++;
 				continue;
 			}
+			rift_routes_recompute();
 
-			/* RFC 9692 Section 6.3.1 northbound flooding rule:
-			 * accepted TIEs are propagated northbound.
-			 */
-			rift_flood_tie_northbound(&tie, peer);
+			if (tie.key.type == RIFT_TIE_TYPE_NODE) {
+				/* RFC 9692 Section 6.3.1:
+				 * accepted node TIEs are propagated northbound.
+				 */
+				rift_flood_tie_northbound(&tie, peer);
+			} else if (tie.key.type == RIFT_TIE_TYPE_PREFIX) {
+				/* RFC 9692 Section 6.4:
+				 * accepted prefix information is propagated southbound.
+				 */
+				rift_flood_tie_southbound(&tie, peer);
+			}
 			continue;
 		}
 	}
@@ -454,6 +696,10 @@ void rift_protocol_init(void)
 {
 	if (!rift.peers)
 		rift.peers = list_new();
+	if (!rift.local_prefixes)
+		rift.local_prefixes = list_new();
+	if (!rift.routes)
+		rift.routes = list_new();
 	rift_tie_db_init(&rift.tie_db);
 	rift_tie_self_update();
 
@@ -473,6 +719,8 @@ void rift_protocol_finish(void)
 	struct listnode *node;
 	struct listnode *next;
 	struct rift_peer *peer;
+	struct rift_local_prefix *lp;
+	struct rift_route *route;
 
 	event_cancel(&rift.t_read);
 	event_cancel(&rift.t_hello);
@@ -482,12 +730,21 @@ void rift_protocol_finish(void)
 		rift.sock = -1;
 	}
 
-	if (!rift.peers)
-		return;
-
-	for (ALL_LIST_ELEMENTS(rift.peers, node, next, peer))
-		XFREE(MTYPE_TMP, peer);
-	list_delete(&rift.peers);
+	if (rift.peers) {
+		for (ALL_LIST_ELEMENTS(rift.peers, node, next, peer))
+			XFREE(MTYPE_TMP, peer);
+		list_delete(&rift.peers);
+	}
+	if (rift.local_prefixes) {
+		for (ALL_LIST_ELEMENTS(rift.local_prefixes, node, next, lp))
+			XFREE(MTYPE_TMP, lp);
+		list_delete(&rift.local_prefixes);
+	}
+	if (rift.routes) {
+		for (ALL_LIST_ELEMENTS(rift.routes, node, next, route))
+			XFREE(MTYPE_TMP, route);
+		list_delete(&rift.routes);
+	}
 	rift_tie_db_finish(&rift.tie_db);
 }
 
@@ -495,12 +752,14 @@ void rift_set_local_node_id(uint32_t node_id)
 {
 	rift.local_node_id = node_id;
 	rift_tie_self_update();
+	rift_local_prefixes_reoriginate();
 }
 
 void rift_set_local_level(uint8_t level)
 {
 	rift.local_level = level;
 	rift_tie_self_update();
+	rift_local_prefixes_reoriginate();
 }
 
 void rift_set_leaf_level(uint8_t level)
@@ -545,9 +804,67 @@ int rift_peer_set(struct in_addr addr, bool present)
 	return 0;
 }
 
+int rift_local_prefix_set(const struct prefix_ipv4 *p, uint32_t metric,
+			  bool present)
+{
+	struct rift_local_prefix *lp;
+	struct prefix_ipv4 normalized = *p;
+
+	if (!rift.local_prefixes)
+		rift.local_prefixes = list_new();
+
+	apply_mask_ipv4(&normalized);
+	lp = rift_local_prefix_lookup(&normalized);
+
+	if (present) {
+		if (!lp) {
+			lp = XCALLOC(MTYPE_TMP, sizeof(*lp));
+			lp->p = normalized;
+			listnode_add(rift.local_prefixes, lp);
+		}
+		lp->metric = metric;
+		lp->seq = ++rift.self_tie_seq;
+		rift_tie_prefix_self_update(lp);
+		return 0;
+	}
+
+	if (!lp)
+		return 0;
+
+	{
+		struct rift_tie tie = {
+			.key =
+				{
+					.originator = rift.local_node_id,
+					.type = RIFT_TIE_TYPE_PREFIX,
+					.tie_nr = rift_prefix_tie_nr(&lp->p),
+				},
+			.seq = ++rift.self_tie_seq,
+			.lifetime = 0,
+			.level = rift.local_level,
+			.has_prefix = true,
+			.prefix = lp->p.prefix,
+			.prefixlen = lp->p.prefixlen,
+			.metric = 0,
+			.self_originated = true,
+			.updated_at = time(NULL),
+		};
+
+		(void)rift_tie_db_remove(&rift.tie_db, &tie.key);
+		rift_routes_recompute();
+		rift_flood_tie_southbound(&tie, NULL);
+	}
+
+	listnode_delete(rift.local_prefixes, lp);
+	XFREE(MTYPE_TMP, lp);
+	return 0;
+}
+
 void rift_show_status(struct vty *vty)
 {
 	size_t peers = rift.peers ? listcount(rift.peers) : 0;
+	size_t local_prefixes = rift.local_prefixes ? listcount(rift.local_prefixes) : 0;
+	size_t routes = rift.routes ? listcount(rift.routes) : 0;
 
 	vty_out(vty, "RIFT status\n");
 	vty_out(vty, "  local-node-id: %" PRIu32 "\n", rift.local_node_id);
@@ -558,10 +875,36 @@ void rift_show_status(struct vty *vty)
 	vty_out(vty, "  lie-udp-port: %u\n", RIFT_LIE_UDP_PORT);
 	vty_out(vty, "  udp-socket: %s\n", rift.sock >= 0 ? "up" : "down");
 	vty_out(vty, "  configured-peers: %zu\n", peers);
+	vty_out(vty, "  local-prefixes: %zu\n", local_prefixes);
+	vty_out(vty, "  routes: %zu\n", routes);
 	vty_out(vty, "  tie-db-entries: %zu\n", rift_tie_db_count(&rift.tie_db));
 	vty_out(vty, "  tie-db-expired: %" PRIu32 "\n", rift.tie_db.expire_count);
 	vty_out(vty, "  tie-flood tx/rx: %" PRIu32 "/%" PRIu32 "\n",
 		rift.tie_flood_tx_count, rift.tie_flood_rx_count);
+}
+
+void rift_show_routes(struct vty *vty)
+{
+	struct listnode *node;
+	struct rift_route *route;
+	time_t now = time(NULL);
+	char prefixbuf[INET_ADDRSTRLEN];
+
+	vty_out(vty, "RIFT routes (prefix TIE view)\n");
+	vty_out(vty, "  entries: %zu\n", rift.routes ? listcount(rift.routes) : 0);
+	vty_out(vty, "%-18s %-8s %-10s %-8s\n", "Prefix", "Metric", "Originator",
+		"Age");
+
+	if (!rift.routes)
+		return;
+
+	for (ALL_LIST_ELEMENTS_RO(rift.routes, node, route)) {
+		inet_ntop(AF_INET, &route->p.prefix, prefixbuf, sizeof(prefixbuf));
+		vty_out(vty, "%-18s/%-2u %-8" PRIu32 " %-10" PRIu32 " %-8ld%s\n",
+			prefixbuf, route->p.prefixlen, route->metric,
+			route->originator, (long)(now - route->updated_at),
+			route->self_originated ? " self" : "");
+	}
 }
 
 void rift_show_neighbors(struct vty *vty)

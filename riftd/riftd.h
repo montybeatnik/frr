@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <netinet/in.h>
 
+struct prefix_ipv4;
 struct vty;
 
 void rift_protocol_init(void);
@@ -18,10 +19,13 @@ void rift_set_hello_interval(uint16_t interval);
 void rift_set_hold_time(uint16_t hold_time);
 
 int rift_peer_set(struct in_addr addr, bool present);
+int rift_local_prefix_set(const struct prefix_ipv4 *p, uint32_t metric,
+			  bool present);
 
 void rift_show_status(struct vty *vty);
 void rift_show_neighbors(struct vty *vty);
 void rift_show_neighbors_detail(struct vty *vty);
 void rift_show_tie_db(struct vty *vty, bool detail);
+void rift_show_routes(struct vty *vty);
 
 #endif /* FRR_RIFTD_RIFTD_H */

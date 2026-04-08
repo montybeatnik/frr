@@ -83,6 +83,18 @@ int main(int argc, char **argv)
 	expect_bool("flood-eastwest-up",
 		    rift_should_flood_tie_to_neighbor(RIFT_DIR_EAST_WEST, true),
 		    false);
+	expect_bool("flood-prefix-southbound-up",
+		    rift_should_flood_prefix_tie_to_neighbor(
+			    RIFT_DIR_SOUTHBOUND, true),
+		    true);
+	expect_bool("flood-prefix-northbound-up",
+		    rift_should_flood_prefix_tie_to_neighbor(
+			    RIFT_DIR_NORTHBOUND, true),
+		    false);
+	expect_bool("flood-prefix-southbound-down",
+		    rift_should_flood_prefix_tie_to_neighbor(
+			    RIFT_DIR_SOUTHBOUND, false),
+		    false);
 	expect_bool("lie-state-streak-0",
 		    rift_lie_state_for_valid_rx(0) == RIFT_LIE_ONE_WAY, true);
 	expect_bool("lie-state-streak-1",

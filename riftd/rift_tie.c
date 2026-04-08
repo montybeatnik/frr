@@ -5,6 +5,7 @@
 #include <zebra.h>
 
 #include <inttypes.h>
+#include <arpa/inet.h>
 
 #include "linklist.h"
 #include "memory.h"
@@ -137,6 +138,19 @@ int rift_tie_db_upsert(struct rift_tie_db *db, const struct rift_tie *new_tie,
 	return 0;
 }
 
+bool rift_tie_db_remove(struct rift_tie_db *db, const struct rift_tie_key *key)
+{
+	struct rift_tie *tie;
+
+	tie = rift_tie_db_lookup(db, key);
+	if (!tie)
+		return false;
+
+	listnode_delete(db->ties, tie);
+	XFREE(MTYPE_TMP, tie);
+	return true;
+}
+
 size_t rift_tie_db_expire(struct rift_tie_db *db, time_t now)
 {
 	struct listnode *node;
@@ -171,6 +185,21 @@ size_t rift_tie_db_expire(struct rift_tie_db *db, time_t now)
 	return expired;
 }
 
+void rift_tie_db_foreach(const struct rift_tie_db *db, rift_tie_iter_cb cb,
+			 void *arg)
+{
+	struct listnode *node;
+	struct rift_tie *tie;
+
+	if (!db->ties || !cb)
+		return;
+
+	for (ALL_LIST_ELEMENTS_RO(db->ties, node, tie)) {
+		if (cb(tie, arg) != 0)
+			return;
+	}
+}
+
 void rift_tie_db_show(struct vty *vty, const struct rift_tie_db *db, bool detail)
 {
 	struct listnode *node;
@@ -190,11 +219,20 @@ void rift_tie_db_show(struct vty *vty, const struct rift_tie_db *db, bool detail
 	vty_out(vty, "%-10s %-6s %-8s %-8s %-9s %-5s %-8s\n", "Originator",
 		"Type", "TIE-NR", "Seq", "Lifetime", "Lvl", "Age");
 	for (ALL_LIST_ELEMENTS_RO(db->ties, node, tie)) {
+		char prefixbuf[INET_ADDRSTRLEN];
+
 		vty_out(vty, "%-10" PRIu32 " %-6u %-8" PRIu32 " %-8" PRIu32
 			 " %-9" PRIu32 " %-5u %-8ld",
 			tie->key.originator, tie->key.type, tie->key.tie_nr,
 			tie->seq, tie->lifetime, tie->level,
 			(long)(now - tie->updated_at));
+		if (tie->key.type == RIFT_TIE_TYPE_PREFIX && tie->has_prefix) {
+			prefixbuf[0] = '\0';
+			inet_ntop(AF_INET, &tie->prefix, prefixbuf,
+				  sizeof(prefixbuf));
+			vty_out(vty, " prefix=%s/%u metric=%" PRIu32, prefixbuf,
+				tie->prefixlen, tie->metric);
+		}
 		if (tie->self_originated)
 			vty_out(vty, " self\n");
 		else

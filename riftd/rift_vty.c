@@ -5,6 +5,7 @@
 #include <zebra.h>
 
 #include "command.h"
+#include "prefix.h"
 #include "vty.h"
 
 #include "riftd/riftd.h"
@@ -57,6 +58,15 @@ DEFUN(show_rift_tie_db_detail, show_rift_tie_db_detail_cmd,
       "Detailed TIE entries\n")
 {
 	rift_show_tie_db(vty, true);
+	return CMD_SUCCESS;
+}
+
+DEFUN(show_rift_routes, show_rift_routes_cmd, "show rift routes",
+      SHOW_STR
+      "RIFT information\n"
+      "RIFT reachable prefixes\n")
+{
+	rift_show_routes(vty);
 	return CMD_SUCCESS;
 }
 
@@ -117,6 +127,29 @@ DEFPY(rift_peer, rift_peer_cmd, "[no] rift peer A.B.C.D$peer",
 	return CMD_SUCCESS;
 }
 
+DEFPY(rift_prefix, rift_prefix_cmd, "[no] rift prefix A.B.C.D/M$prefix",
+      NO_STR
+      "RIFT global configuration\n"
+      "Originate/withdraw a local RIFT IPv4 prefix\n"
+      "IPv4 prefix\n")
+{
+	struct prefix parsed;
+	struct prefix_ipv4 p4 = {};
+
+	if (!str2prefix(prefix_str, &parsed) || parsed.family != AF_INET)
+		return CMD_WARNING_CONFIG_FAILED;
+
+	p4.family = AF_INET;
+	p4.prefix = parsed.u.prefix4;
+	p4.prefixlen = parsed.prefixlen;
+	apply_mask_ipv4(&p4);
+
+	if (rift_local_prefix_set(&p4, 1, !no) < 0)
+		return CMD_WARNING_CONFIG_FAILED;
+
+	return CMD_SUCCESS;
+}
+
 void rift_vty_init(void)
 {
 	install_element(VIEW_NODE, &show_rift_status_cmd);
@@ -129,6 +162,8 @@ void rift_vty_init(void)
 	install_element(ENABLE_NODE, &show_rift_tie_db_cmd);
 	install_element(VIEW_NODE, &show_rift_tie_db_detail_cmd);
 	install_element(ENABLE_NODE, &show_rift_tie_db_detail_cmd);
+	install_element(VIEW_NODE, &show_rift_routes_cmd);
+	install_element(ENABLE_NODE, &show_rift_routes_cmd);
 
 	install_element(CONFIG_NODE, &rift_local_node_id_cmd);
 	install_element(CONFIG_NODE, &rift_local_level_cmd);
@@ -136,4 +171,5 @@ void rift_vty_init(void)
 	install_element(CONFIG_NODE, &rift_hello_interval_cmd);
 	install_element(CONFIG_NODE, &rift_hold_time_cmd);
 	install_element(CONFIG_NODE, &rift_peer_cmd);
+	install_element(CONFIG_NODE, &rift_prefix_cmd);
 }

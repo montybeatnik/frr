@@ -113,6 +113,11 @@ int main(int argc, char **argv)
 		    rift_tie_db_expire(&db, time(NULL) + 2), 1);
 	expect_size("db-count-after-expire", rift_tie_db_count(&db), 1);
 	expect_u32("db-expire-stat", db.expire_count, 1);
+	expect_bool("db-remove-existing",
+		    rift_tie_db_remove(&db, &tie_keep.key), true);
+	expect_size("db-count-after-remove", rift_tie_db_count(&db), 0);
+	expect_bool("db-remove-missing",
+		    rift_tie_db_remove(&db, &tie_keep.key), false);
 	rift_tie_db_finish(&db);
 
 	printf("final tally: %s\n", fail ? "FAILED" : "ok");

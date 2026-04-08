@@ -62,6 +62,15 @@ bool rift_should_flood_tie_to_neighbor(enum rift_neighbor_direction direction,
 	return neighbor_is_up && direction == RIFT_DIR_NORTHBOUND;
 }
 
+bool rift_should_flood_prefix_tie_to_neighbor(
+	enum rift_neighbor_direction direction, bool neighbor_is_up)
+{
+	/* RFC 9692 Section 6.4:
+	 * positive-disaggregation/prefix information is advertised southbound.
+	 */
+	return neighbor_is_up && direction == RIFT_DIR_SOUTHBOUND;
+}
+
 enum rift_lie_state rift_lie_state_for_valid_rx(uint32_t valid_rx_streak)
 {
 	/* RFC 9692 Section 6.2.1 defines an LIE FSM with OneWay and ThreeWay

@@ -4,6 +4,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <netinet/in.h>
 #include <time.h>
 
 struct list;
@@ -11,6 +12,7 @@ struct vty;
 
 enum rift_tie_type {
 	RIFT_TIE_TYPE_NODE = 1,
+	RIFT_TIE_TYPE_PREFIX = 2,
 };
 
 enum rift_tie_update_action {
@@ -31,6 +33,10 @@ struct rift_tie {
 	uint32_t seq;
 	uint32_t lifetime;
 	uint8_t level;
+	bool has_prefix;
+	struct in_addr prefix;
+	uint8_t prefixlen;
+	uint32_t metric;
 	bool self_originated;
 	time_t updated_at;
 };
@@ -56,7 +62,11 @@ void rift_tie_db_finish(struct rift_tie_db *db);
 size_t rift_tie_db_count(const struct rift_tie_db *db);
 int rift_tie_db_upsert(struct rift_tie_db *db, const struct rift_tie *tie,
 		       enum rift_tie_update_action *action_out);
+bool rift_tie_db_remove(struct rift_tie_db *db, const struct rift_tie_key *key);
 size_t rift_tie_db_expire(struct rift_tie_db *db, time_t now);
+typedef int (*rift_tie_iter_cb)(const struct rift_tie *tie, void *arg);
+void rift_tie_db_foreach(const struct rift_tie_db *db, rift_tie_iter_cb cb,
+			 void *arg);
 void rift_tie_db_show(struct vty *vty, const struct rift_tie_db *db, bool detail);
 
 #endif /* FRR_RIFTD_RIFT_TIE_H */

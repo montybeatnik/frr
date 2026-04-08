@@ -35,6 +35,8 @@ enum rift_neighbor_direction
 rift_neighbor_direction_from_levels(uint8_t local_level, uint8_t remote_level);
 bool rift_should_flood_tie_to_neighbor(enum rift_neighbor_direction direction,
 				       bool neighbor_is_up);
+bool rift_should_flood_prefix_tie_to_neighbor(
+	enum rift_neighbor_direction direction, bool neighbor_is_up);
 enum rift_lie_state rift_lie_state_for_valid_rx(uint32_t valid_rx_streak);
 const char *rift_lie_state_name(enum rift_lie_state state);
 const char *rift_lie_reason_name(enum rift_lie_transition_reason reason);
