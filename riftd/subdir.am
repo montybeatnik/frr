@@ -8,12 +8,14 @@ vtysh_daemons += riftd
 endif
 
 riftd_riftd_SOURCES = \
+	riftd/rift_logic.c \
 	riftd/rift_main.c \
 	riftd/riftd.c \
 	riftd/rift_vty.c \
 	# end
 
 noinst_HEADERS += \
+	riftd/rift_logic.h \
 	riftd/riftd.h \
 	riftd/rift_vty.h \
 	# end

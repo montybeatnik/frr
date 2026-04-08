@@ -17,6 +17,7 @@
 #include "memory.h"
 #include "vty.h"
 
+#include "riftd/rift_logic.h"
 #include "riftd/riftd.h"
 
 #define RIFT_HELLO_MAGIC 0x52494654U
@@ -164,8 +165,8 @@ static void rift_hello_timer(struct event *thread)
 
 	if (rift.sock >= 0) {
 		for (ALL_LIST_ELEMENTS_RO(rift.peers, node, peer)) {
-			if (peer->is_up && peer->last_rx > 0 &&
-			    (now - peer->last_rx) > rift.hold_time)
+			if (rift_should_age_out(peer->is_up, peer->last_rx, now,
+						rift.hold_time))
 				rift_peer_set_state(peer, false);
 			(void)rift_send_hello_to(peer);
 		}
@@ -206,7 +207,8 @@ static void rift_rx_read(struct event *thread)
 			continue;
 
 		rx_seq = ntohl(pkt.tx_seq);
-		if (peer->rx_count > 0 && rx_seq <= peer->last_rx_seq) {
+		if (rift_should_drop_replay(peer->rx_count, peer->last_rx_seq,
+					    rx_seq)) {
 			peer->rx_replay_drop_count++;
 			continue;
 		}
