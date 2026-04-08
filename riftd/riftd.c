@@ -18,6 +18,7 @@
 #include "vty.h"
 
 #include "riftd/rift_logic.h"
+#include "riftd/rift_tie.h"
 #include "riftd/riftd.h"
 
 #define RIFT_HELLO_MAGIC 0x52494654U
@@ -66,6 +67,8 @@ struct rift_ctx {
 	uint16_t hello_interval;
 	uint16_t hold_time;
 	uint32_t tx_seq;
+	uint32_t self_tie_seq;
+	struct rift_tie_db tie_db;
 };
 
 extern struct event_loop *master;
@@ -82,6 +85,7 @@ static struct rift_ctx rift = {
 	.hello_interval = 1,
 	.hold_time = 3,
 	.tx_seq = 0,
+	.self_tie_seq = 0,
 };
 
 static void rift_peer_set_state(struct rift_peer *peer, bool up)
@@ -108,6 +112,51 @@ rift_peer_set_lie_state(struct rift_peer *peer, enum rift_lie_state new_state,
 	peer->lie_state_changes++;
 
 	rift_peer_set_state(peer, new_state == RIFT_LIE_THREE_WAY);
+}
+
+static void rift_tie_self_update(void)
+{
+	/* RFC 9692 Section 6.3.4:
+	 * maintain a monotonically increasing sequence for self-originated TIEs.
+	 */
+	struct rift_tie tie = {
+		.key =
+			{
+				.originator = rift.local_node_id,
+				.type = RIFT_TIE_TYPE_NODE,
+				.tie_nr = 0,
+			},
+		.seq = ++rift.self_tie_seq,
+		.lifetime = 1800,
+		.level = rift.local_level,
+		.self_originated = true,
+		.updated_at = time(NULL),
+	};
+
+	(void)rift_tie_db_upsert(&rift.tie_db, &tie, NULL);
+}
+
+static void rift_tie_remote_update(uint32_t node_id, uint8_t level, uint32_t seq)
+{
+	/* RFC 9692 Sections 6.3.1 and 6.3.4:
+	 * each accepted neighbor advertisement is represented as a node-TIE
+	 * snapshot keyed by (originator, type, tie-nr) and sequenced by TIE-ID.
+	 */
+	struct rift_tie tie = {
+		.key =
+			{
+				.originator = node_id,
+				.type = RIFT_TIE_TYPE_NODE,
+				.tie_nr = 0,
+			},
+		.seq = seq,
+		.lifetime = (uint32_t)rift.hold_time * 3,
+		.level = level,
+		.self_originated = false,
+		.updated_at = time(NULL),
+	};
+
+	(void)rift_tie_db_upsert(&rift.tie_db, &tie, NULL);
 }
 
 static struct rift_peer *rift_peer_lookup(struct in_addr addr)
@@ -258,6 +307,8 @@ static void rift_rx_read(struct event *thread)
 		peer->last_rx_seq = rx_seq;
 		peer->direction = rift_neighbor_direction_from_levels(
 			rift.local_level, peer->last_rx_level);
+		rift_tie_remote_update(peer->last_rx_node_id, peer->last_rx_level,
+				       peer->last_rx_seq);
 		peer->last_rx = time(NULL);
 		peer->valid_rx_streak++;
 		/* RFC 9692 Section 6.2.1 LIE FSM scaffolding:
@@ -276,6 +327,8 @@ void rift_protocol_init(void)
 {
 	if (!rift.peers)
 		rift.peers = list_new();
+	rift_tie_db_init(&rift.tie_db);
+	rift_tie_self_update();
 
 	if (rift_socket_open() < 0) {
 		zlog_warn("RIFT UDP socket bind to port %u failed: %s",
@@ -308,16 +361,19 @@ void rift_protocol_finish(void)
 	for (ALL_LIST_ELEMENTS(rift.peers, node, next, peer))
 		XFREE(MTYPE_TMP, peer);
 	list_delete(&rift.peers);
+	rift_tie_db_finish(&rift.tie_db);
 }
 
 void rift_set_local_node_id(uint32_t node_id)
 {
 	rift.local_node_id = node_id;
+	rift_tie_self_update();
 }
 
 void rift_set_local_level(uint8_t level)
 {
 	rift.local_level = level;
+	rift_tie_self_update();
 }
 
 void rift_set_leaf_level(uint8_t level)
@@ -375,6 +431,7 @@ void rift_show_status(struct vty *vty)
 	vty_out(vty, "  lie-udp-port: %u\n", RIFT_LIE_UDP_PORT);
 	vty_out(vty, "  udp-socket: %s\n", rift.sock >= 0 ? "up" : "down");
 	vty_out(vty, "  configured-peers: %zu\n", peers);
+	vty_out(vty, "  tie-db-entries: %zu\n", rift_tie_db_count(&rift.tie_db));
 }
 
 void rift_show_neighbors(struct vty *vty)
@@ -472,4 +529,9 @@ void rift_show_neighbors_detail(struct vty *vty)
 				(long)(now - peer->lie_state_since));
 		vty_out(vty, "!\n");
 	}
+}
+
+void rift_show_tie_db(struct vty *vty, bool detail)
+{
+	rift_tie_db_show(vty, &rift.tie_db, detail);
 }

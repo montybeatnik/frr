@@ -40,6 +40,26 @@ DEFUN(show_rift_neighbors_detail, show_rift_neighbors_detail_cmd,
 	return CMD_SUCCESS;
 }
 
+DEFUN(show_rift_tie_db, show_rift_tie_db_cmd, "show rift tie-db",
+      SHOW_STR
+      "RIFT information\n"
+      "RIFT TIE database\n")
+{
+	rift_show_tie_db(vty, false);
+	return CMD_SUCCESS;
+}
+
+DEFUN(show_rift_tie_db_detail, show_rift_tie_db_detail_cmd,
+      "show rift tie-db detail",
+      SHOW_STR
+      "RIFT information\n"
+      "RIFT TIE database\n"
+      "Detailed TIE entries\n")
+{
+	rift_show_tie_db(vty, true);
+	return CMD_SUCCESS;
+}
+
 DEFPY(rift_local_node_id, rift_local_node_id_cmd,
       "rift local-node-id (1-4294967295)$node_id",
       "RIFT global configuration\n"
@@ -105,6 +125,10 @@ void rift_vty_init(void)
 	install_element(ENABLE_NODE, &show_rift_neighbors_cmd);
 	install_element(VIEW_NODE, &show_rift_neighbors_detail_cmd);
 	install_element(ENABLE_NODE, &show_rift_neighbors_detail_cmd);
+	install_element(VIEW_NODE, &show_rift_tie_db_cmd);
+	install_element(ENABLE_NODE, &show_rift_tie_db_cmd);
+	install_element(VIEW_NODE, &show_rift_tie_db_detail_cmd);
+	install_element(ENABLE_NODE, &show_rift_tie_db_detail_cmd);
 
 	install_element(CONFIG_NODE, &rift_local_node_id_cmd);
 	install_element(CONFIG_NODE, &rift_local_level_cmd);

@@ -22,5 +22,6 @@ int rift_peer_set(struct in_addr addr, bool present);
 void rift_show_status(struct vty *vty);
 void rift_show_neighbors(struct vty *vty);
 void rift_show_neighbors_detail(struct vty *vty);
+void rift_show_tie_db(struct vty *vty, bool detail);
 
 #endif /* FRR_RIFTD_RIFTD_H */

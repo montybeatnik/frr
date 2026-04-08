@@ -4,6 +4,7 @@ endif
 
 if RIFTD
 check_PROGRAMS += tests/riftd/test_rift_logic
+check_PROGRAMS += tests/riftd/test_rift_tie
 endif
 
 tests_riftd_test_rift_logic_CFLAGS = $(TESTS_CFLAGS)
@@ -15,3 +16,13 @@ tests_riftd_test_rift_logic_SOURCES = \
 	# end
 
 EXTRA_DIST += tests/riftd/test_rift_logic.py
+
+tests_riftd_test_rift_tie_CFLAGS = $(TESTS_CFLAGS)
+tests_riftd_test_rift_tie_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_riftd_test_rift_tie_LDADD = $(ALL_TESTS_LDADD)
+tests_riftd_test_rift_tie_SOURCES = \
+	tests/riftd/test_rift_tie.c \
+	riftd/rift_tie.c \
+	# end
+
+EXTRA_DIST += tests/riftd/test_rift_tie.py
