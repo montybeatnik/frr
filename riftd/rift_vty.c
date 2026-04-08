@@ -59,6 +59,15 @@ DEFPY(rift_local_level, rift_local_level_cmd, "rift local-level (0-24)$level",
 	return CMD_SUCCESS;
 }
 
+DEFPY(rift_leaf_level, rift_leaf_level_cmd, "rift leaf-level (0-24)$level",
+      "RIFT global configuration\n"
+      "Set configured leaf-level value\n"
+      "Leaf level\n")
+{
+	rift_set_leaf_level(level);
+	return CMD_SUCCESS;
+}
+
 DEFPY(rift_hello_interval, rift_hello_interval_cmd,
       "rift hello-interval (1-60)$interval",
       "RIFT global configuration\n"
@@ -99,6 +108,7 @@ void rift_vty_init(void)
 
 	install_element(CONFIG_NODE, &rift_local_node_id_cmd);
 	install_element(CONFIG_NODE, &rift_local_level_cmd);
+	install_element(CONFIG_NODE, &rift_leaf_level_cmd);
 	install_element(CONFIG_NODE, &rift_hello_interval_cmd);
 	install_element(CONFIG_NODE, &rift_hold_time_cmd);
 	install_element(CONFIG_NODE, &rift_peer_cmd);

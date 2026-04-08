@@ -45,6 +45,32 @@ int main(int argc, char **argv)
 	expect_bool("hold-expired",
 		    rift_should_age_out(true, 196, 200, 3), true);
 
+	expect_bool("level-leaf2leaf-default-disallow",
+		    rift_is_valid_level_adjacency(0, 0, 0, false), false);
+	expect_bool("level-eastwest-nonleaf-allow",
+		    rift_is_valid_level_adjacency(1, 1, 0, false), true);
+	expect_bool("level-valid-up-one",
+		    rift_is_valid_level_adjacency(1, 2, 0, false), true);
+	expect_bool("level-valid-down-one",
+		    rift_is_valid_level_adjacency(2, 1, 0, false), true);
+	expect_bool("level-invalid-gap-two",
+		    rift_is_valid_level_adjacency(0, 2, 0, false), false);
+	expect_bool("level-leaf2leaf-supported",
+		    rift_is_valid_level_adjacency(0, 0, 0, true), true);
+
+	expect_bool("dir-northbound",
+		    rift_neighbor_direction_from_levels(0, 1) ==
+			    RIFT_DIR_NORTHBOUND,
+		    true);
+	expect_bool("dir-southbound",
+		    rift_neighbor_direction_from_levels(2, 1) ==
+			    RIFT_DIR_SOUTHBOUND,
+		    true);
+	expect_bool("dir-east-west",
+		    rift_neighbor_direction_from_levels(1, 1) ==
+			    RIFT_DIR_EAST_WEST,
+		    true);
+
 	printf("final tally: %s\n", fail ? "FAILED" : "ok");
 	return fail;
 }

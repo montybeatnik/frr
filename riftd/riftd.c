@@ -38,9 +38,11 @@ struct rift_peer {
 	uint32_t tx_count;
 	uint32_t rx_count;
 	uint32_t rx_replay_drop_count;
+	uint32_t rx_invalid_level_drop_count;
 	uint32_t last_rx_node_id;
 	uint32_t last_rx_seq;
 	uint8_t last_rx_level;
+	enum rift_neighbor_direction direction;
 	time_t last_rx;
 	time_t up_since;
 	uint32_t state_changes;
@@ -54,6 +56,8 @@ struct rift_ctx {
 	int sock;
 	uint32_t local_node_id;
 	uint8_t local_level;
+	uint8_t leaf_level;
+	bool leaf_2_leaf_ok;
 	uint16_t hello_interval;
 	uint16_t hold_time;
 	uint32_t tx_seq;
@@ -68,6 +72,8 @@ static struct rift_ctx rift = {
 	.sock = -1,
 	.local_node_id = 1,
 	.local_level = 0,
+	.leaf_level = 0,
+	.leaf_2_leaf_ok = false,
 	.hello_interval = 1,
 	.hold_time = 3,
 	.tx_seq = 0,
@@ -212,11 +218,22 @@ static void rift_rx_read(struct event *thread)
 			peer->rx_replay_drop_count++;
 			continue;
 		}
+		/* RFC 9692 Section 6.1 ("minimally valid" LIE condition 6):
+		 * adjacency depends on compatible levels.
+		 */
+		if (!rift_is_valid_level_adjacency(
+			    rift.local_level, pkt.level, rift.leaf_level,
+			    rift.leaf_2_leaf_ok)) {
+			peer->rx_invalid_level_drop_count++;
+			continue;
+		}
 
 		peer->rx_count++;
 		peer->last_rx_node_id = ntohl(pkt.node_id);
 		peer->last_rx_level = pkt.level;
 		peer->last_rx_seq = rx_seq;
+		peer->direction = rift_neighbor_direction_from_levels(
+			rift.local_level, peer->last_rx_level);
 		peer->last_rx = time(NULL);
 		rift_peer_set_state(peer, true);
 	}
@@ -272,6 +289,11 @@ void rift_set_local_level(uint8_t level)
 	rift.local_level = level;
 }
 
+void rift_set_leaf_level(uint8_t level)
+{
+	rift.leaf_level = level;
+}
+
 void rift_set_hello_interval(uint16_t interval)
 {
 	rift.hello_interval = interval;
@@ -293,6 +315,7 @@ int rift_peer_set(struct in_addr addr, bool present)
 
 		peer = XCALLOC(MTYPE_TMP, sizeof(*peer));
 		peer->addr = addr;
+		peer->direction = RIFT_DIR_INVALID;
 		listnode_add(rift.peers, peer);
 		return 0;
 	}
@@ -312,6 +335,7 @@ void rift_show_status(struct vty *vty)
 	vty_out(vty, "RIFT status\n");
 	vty_out(vty, "  local-node-id: %" PRIu32 "\n", rift.local_node_id);
 	vty_out(vty, "  local-level: %u\n", rift.local_level);
+	vty_out(vty, "  leaf-level: %u\n", rift.leaf_level);
 	vty_out(vty, "  hello-interval: %u\n", rift.hello_interval);
 	vty_out(vty, "  hold-time: %u\n", rift.hold_time);
 	vty_out(vty, "  lie-udp-port: %u\n", RIFT_LIE_UDP_PORT);
@@ -325,22 +349,38 @@ void rift_show_neighbors(struct vty *vty)
 	struct rift_peer *peer;
 	time_t now = time(NULL);
 	char addr[INET_ADDRSTRLEN];
+	const char *dir;
 
 	if (!rift.peers || listcount(rift.peers) == 0) {
 		vty_out(vty, "No RIFT peers configured.\n");
 		return;
 	}
 
-	vty_out(vty,
-		"%-16s %-8s %-8s %-8s %-10s %-10s\n",
-		"Peer", "State", "Tx", "Rx", "NodeID", "Level");
+	vty_out(vty, "%-16s %-8s %-8s %-8s %-10s %-10s %-10s\n", "Peer",
+		"State", "Tx", "Rx", "NodeID", "Level", "Direction");
 	for (ALL_LIST_ELEMENTS_RO(rift.peers, node, peer)) {
 		inet_ntop(AF_INET, &peer->addr, addr, sizeof(addr));
-		vty_out(vty, "%-16s %-8s %-8" PRIu32 " %-8" PRIu32 " %-10" PRIu32
-		       " %-10u",
+		switch (peer->direction) {
+		case RIFT_DIR_NORTHBOUND:
+			dir = "Northbound";
+			break;
+		case RIFT_DIR_SOUTHBOUND:
+			dir = "Southbound";
+			break;
+		case RIFT_DIR_EAST_WEST:
+			dir = "EastWest";
+			break;
+		default:
+			dir = "-";
+			break;
+		}
+
+		vty_out(vty,
+			"%-16s %-8s %-8" PRIu32 " %-8" PRIu32 " %-10" PRIu32
+			" %-10u %-10s",
 			addr, peer->is_up ? "Up" : "Down", peer->tx_count,
-			peer->rx_count, peer->last_rx_node_id,
-			peer->last_rx_level);
+			peer->rx_count, peer->last_rx_node_id, peer->last_rx_level,
+			dir);
 
 		if (peer->is_up)
 			vty_out(vty, " last-heard=%lds ago\n",
@@ -370,6 +410,8 @@ void rift_show_neighbors_detail(struct vty *vty)
 		vty_out(vty, "  rx-count: %" PRIu32 "\n", peer->rx_count);
 		vty_out(vty, "  rx-replay-drops: %" PRIu32 "\n",
 			peer->rx_replay_drop_count);
+		vty_out(vty, "  rx-invalid-level-drops: %" PRIu32 "\n",
+			peer->rx_invalid_level_drop_count);
 		vty_out(vty, "  state-changes: %" PRIu32 "\n",
 			peer->state_changes);
 		vty_out(vty, "  remote-node-id: %" PRIu32 "\n",
