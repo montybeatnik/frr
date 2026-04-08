@@ -17,6 +17,7 @@
 #include "memory.h"
 #include "prefix.h"
 #include "vty.h"
+#include "zclient.h"
 
 #include "riftd/rift_logic.h"
 #include "riftd/rift_tie.h"
@@ -102,10 +103,17 @@ struct rift_route {
 	time_t updated_at;
 };
 
+struct rift_fib_route {
+	struct prefix_ipv4 p;
+	uint32_t originator;
+	struct in_addr nexthop;
+};
+
 struct rift_ctx {
 	struct list *peers;
 	struct list *local_prefixes;
 	struct list *routes;
+	struct list *fib_routes;
 	struct event *t_read;
 	struct event *t_hello;
 	int sock;
@@ -123,6 +131,9 @@ struct rift_ctx {
 };
 
 extern struct event_loop *master;
+extern struct zebra_privs_t rift_privs;
+
+static struct zclient *rift_zclient;
 
 static struct rift_ctx rift = {
 	.peers = NULL,
@@ -145,6 +156,7 @@ static void rift_flood_tie_northbound(const struct rift_tie *tie,
 static void rift_flood_tie_southbound(const struct rift_tie *tie,
 				      const struct rift_peer *except_peer);
 static void rift_routes_recompute(void);
+static void rift_zebra_sync_routes(void);
 
 static void rift_peer_set_state(struct rift_peer *peer, bool up)
 {
@@ -170,6 +182,7 @@ rift_peer_set_lie_state(struct rift_peer *peer, enum rift_lie_state new_state,
 	peer->lie_state_changes++;
 
 	rift_peer_set_state(peer, new_state == RIFT_LIE_THREE_WAY);
+	rift_zebra_sync_routes();
 }
 
 static uint32_t rift_prefix_tie_nr(const struct prefix_ipv4 *p)
@@ -192,6 +205,108 @@ rift_local_prefix_lookup(const struct prefix_ipv4 *p)
 	}
 
 	return NULL;
+}
+
+static bool rift_pick_northbound_nexthop(struct in_addr *nexthop)
+{
+	struct listnode *node;
+	struct rift_peer *peer;
+
+	for (ALL_LIST_ELEMENTS_RO(rift.peers, node, peer)) {
+		if (!peer->is_up)
+			continue;
+		if (peer->direction != RIFT_DIR_NORTHBOUND)
+			continue;
+		*nexthop = peer->addr;
+		return true;
+	}
+
+	return false;
+}
+
+static void rift_fib_routes_clear(void)
+{
+	struct listnode *node;
+	struct listnode *next;
+	struct rift_fib_route *fib;
+
+	if (!rift.fib_routes)
+		return;
+
+	for (ALL_LIST_ELEMENTS(rift.fib_routes, node, next, fib)) {
+		list_delete_node(rift.fib_routes, node);
+		XFREE(MTYPE_TMP, fib);
+	}
+}
+
+static void rift_zebra_send_route(const struct prefix_ipv4 *p, uint32_t metric,
+				  const struct in_addr *nexthop, uint8_t cmd)
+{
+	struct zapi_route api = {};
+	struct zapi_nexthop *api_nh;
+
+	if (!rift_zclient)
+		return;
+
+	zapi_route_init(&api);
+	api.vrf_id = VRF_DEFAULT;
+	/* Temporary owner until a dedicated ZEBRA_ROUTE_RIFT is added. */
+	api.type = ZEBRA_ROUTE_BABEL;
+	api.safi = SAFI_UNICAST;
+	api.prefix.family = AF_INET;
+	api.prefix.prefixlen = p->prefixlen;
+	api.prefix.u.prefix4 = p->prefix;
+	SET_FLAG(api.message, ZAPI_MESSAGE_NEXTHOP);
+	SET_FLAG(api.message, ZAPI_MESSAGE_DISTANCE);
+	SET_FLAG(api.message, ZAPI_MESSAGE_METRIC);
+	api.distance = 115;
+	api.metric = metric;
+	api.nexthop_num = 1;
+	api_nh = &api.nexthops[0];
+	zapi_nexthop_init(api_nh);
+	api_nh->vrf_id = VRF_DEFAULT;
+	api_nh->type = NEXTHOP_TYPE_IPV4;
+	api_nh->gate.ipv4 = *nexthop;
+
+	(void)zclient_route_send(cmd, rift_zclient, &api);
+}
+
+static void rift_zebra_sync_routes(void)
+{
+	struct listnode *node;
+	struct rift_fib_route *fib;
+	struct rift_route *route;
+	struct in_addr nexthop = {};
+
+	if (!rift_zclient || !rift.fib_routes || !rift.routes)
+		return;
+
+	if (!rift_pick_northbound_nexthop(&nexthop)) {
+		for (ALL_LIST_ELEMENTS_RO(rift.fib_routes, node, fib))
+			rift_zebra_send_route(&fib->p, 0, &fib->nexthop,
+					      ZEBRA_ROUTE_DELETE);
+		rift_fib_routes_clear();
+		return;
+	}
+
+	for (ALL_LIST_ELEMENTS_RO(rift.fib_routes, node, fib))
+		rift_zebra_send_route(&fib->p, 0, &fib->nexthop, ZEBRA_ROUTE_DELETE);
+	rift_fib_routes_clear();
+
+	for (ALL_LIST_ELEMENTS_RO(rift.routes, node, route)) {
+		struct rift_fib_route *new_fib;
+
+		if (route->self_originated)
+			continue;
+
+		rift_zebra_send_route(&route->p, route->metric, &nexthop,
+				      ZEBRA_ROUTE_ADD);
+		new_fib = XCALLOC(MTYPE_TMP, sizeof(*new_fib));
+		new_fib->p = route->p;
+		new_fib->originator = route->originator;
+		new_fib->nexthop = nexthop;
+		listnode_add(rift.fib_routes, new_fib);
+	}
 }
 
 static int rift_route_recompute_cb(const struct rift_tie *tie, void *arg)
@@ -248,6 +363,26 @@ static void rift_routes_recompute(void)
 	}
 
 	rift_tie_db_foreach(&rift.tie_db, rift_route_recompute_cb, rift.routes);
+	rift_zebra_sync_routes();
+}
+
+static void rift_zebra_init(void)
+{
+	rift_zclient = zclient_new(master, &zclient_options_default, NULL, 0);
+	if (!rift_zclient)
+		return;
+	zclient_init(rift_zclient, ZEBRA_ROUTE_BABEL, 0, &rift_privs);
+	zclient_start(rift_zclient);
+}
+
+static void rift_zebra_finish(void)
+{
+	if (!rift_zclient)
+		return;
+
+	zclient_stop(rift_zclient);
+	zclient_free(rift_zclient);
+	rift_zclient = NULL;
 }
 
 static void rift_tie_self_update(void)
@@ -702,7 +837,10 @@ void rift_protocol_init(void)
 		rift.local_prefixes = list_new();
 	if (!rift.routes)
 		rift.routes = list_new();
+	if (!rift.fib_routes)
+		rift.fib_routes = list_new();
 	rift_tie_db_init(&rift.tie_db);
+	rift_zebra_init();
 	rift_tie_self_update();
 
 	if (rift_socket_open() < 0) {
@@ -723,6 +861,7 @@ void rift_protocol_finish(void)
 	struct rift_peer *peer;
 	struct rift_local_prefix *lp;
 	struct rift_route *route;
+	struct rift_fib_route *fib;
 
 	event_cancel(&rift.t_read);
 	event_cancel(&rift.t_hello);
@@ -747,7 +886,15 @@ void rift_protocol_finish(void)
 			XFREE(MTYPE_TMP, route);
 		list_delete(&rift.routes);
 	}
+	if (rift.fib_routes) {
+		for (ALL_LIST_ELEMENTS_RO(rift.fib_routes, node, fib))
+			rift_zebra_send_route(&fib->p, 0, &fib->nexthop,
+					      ZEBRA_ROUTE_DELETE);
+		rift_fib_routes_clear();
+		list_delete(&rift.fib_routes);
+	}
 	rift_tie_db_finish(&rift.tie_db);
+	rift_zebra_finish();
 }
 
 void rift_set_local_node_id(uint32_t node_id)
@@ -795,6 +942,7 @@ int rift_peer_set(struct in_addr addr, bool present)
 		peer->last_lie_reason = RIFT_LIE_REASON_NONE;
 		peer->lie_state_since = time(NULL);
 		listnode_add(rift.peers, peer);
+		rift_zebra_sync_routes();
 		return 0;
 	}
 
@@ -803,6 +951,7 @@ int rift_peer_set(struct in_addr addr, bool present)
 
 	listnode_delete(rift.peers, peer);
 	XFREE(MTYPE_TMP, peer);
+	rift_zebra_sync_routes();
 	return 0;
 }
 
@@ -876,6 +1025,8 @@ void rift_show_status(struct vty *vty)
 	vty_out(vty, "  hold-time: %u\n", rift.hold_time);
 	vty_out(vty, "  lie-udp-port: %u\n", RIFT_LIE_UDP_PORT);
 	vty_out(vty, "  udp-socket: %s\n", rift.sock >= 0 ? "up" : "down");
+	vty_out(vty, "  zebra-client: %s\n",
+		(rift_zclient && rift_zclient->sock >= 0) ? "up" : "down");
 	vty_out(vty, "  configured-peers: %zu\n", peers);
 	vty_out(vty, "  local-prefixes: %zu\n", local_prefixes);
 	vty_out(vty, "  routes: %zu\n", routes);
