@@ -155,6 +155,8 @@ static void rift_flood_tie_northbound(const struct rift_tie *tie,
 				      const struct rift_peer *except_peer);
 static void rift_flood_tie_southbound(const struct rift_tie *tie,
 				      const struct rift_peer *except_peer);
+static void rift_flood_prefix_tie_directional(const struct rift_tie *tie,
+					      const struct rift_peer *source_peer);
 static void rift_routes_recompute(void);
 static void rift_zebra_sync_routes(void);
 static void rift_tie_self_update(void);
@@ -447,7 +449,7 @@ static void rift_tie_prefix_self_update(const struct rift_local_prefix *lp)
 	(void)rift_tie_db_upsert(&rift.tie_db, &tie, &action);
 	if (action != RIFT_TIE_ACT_IGNORE) {
 		rift_routes_recompute();
-		rift_flood_tie_southbound(&tie, NULL);
+		rift_flood_prefix_tie_directional(&tie, NULL);
 	}
 }
 
@@ -656,6 +658,32 @@ static void rift_flood_tie_southbound(const struct rift_tie *tie,
 	}
 }
 
+static void rift_flood_prefix_tie_directional(const struct rift_tie *tie,
+					      const struct rift_peer *source_peer)
+{
+	if (!source_peer) {
+		/* RFC 9692 Section 6.4:
+		 * locally originated leaf prefixes are advertised northbound.
+		 */
+		rift_flood_tie_northbound(tie, NULL);
+		return;
+	}
+
+	if (source_peer->direction == RIFT_DIR_SOUTHBOUND) {
+		/* Learned from below: propagate northbound. */
+		rift_flood_tie_northbound(tie, source_peer);
+		return;
+	}
+
+	if (source_peer->direction == RIFT_DIR_NORTHBOUND) {
+		/* Learned from above: propagate southbound. */
+		rift_flood_tie_southbound(tie, source_peer);
+		return;
+	}
+
+	/* East-west handling is deferred in this scaffolding phase. */
+}
+
 static void rift_hello_timer(struct event *thread)
 {
 	(void)thread;
@@ -819,7 +847,7 @@ static void rift_rx_read(struct event *thread)
 				if (rift_tie_db_remove(&rift.tie_db, &tie.key))
 					rift_routes_recompute();
 				if (tie.key.type == RIFT_TIE_TYPE_PREFIX)
-					rift_flood_tie_southbound(&tie, peer);
+					rift_flood_prefix_tie_directional(&tie, peer);
 				continue;
 			}
 
@@ -837,9 +865,10 @@ static void rift_rx_read(struct event *thread)
 				rift_flood_tie_northbound(&tie, peer);
 			} else if (tie.key.type == RIFT_TIE_TYPE_PREFIX) {
 				/* RFC 9692 Section 6.4:
-				 * accepted prefix information is propagated southbound.
+				 * accepted prefix information is propagated according
+				 * to source direction.
 				 */
-				rift_flood_tie_southbound(&tie, peer);
+				rift_flood_prefix_tie_directional(&tie, peer);
 			}
 			continue;
 		}
@@ -1022,7 +1051,7 @@ int rift_local_prefix_set(const struct prefix_ipv4 *p, uint32_t metric,
 
 		(void)rift_tie_db_remove(&rift.tie_db, &tie.key);
 		rift_routes_recompute();
-		rift_flood_tie_southbound(&tie, NULL);
+		rift_flood_prefix_tie_directional(&tie, NULL);
 	}
 
 	listnode_delete(rift.local_prefixes, lp);
