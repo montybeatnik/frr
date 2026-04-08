@@ -1,0 +1,63 @@
+name: rift-dev
+topology:
+  nodes:
+    r1:
+      kind: linux
+      image: local/frr-rift:dev
+      mgmt-ipv4: 172.20.20.11
+      cap-add:
+        - NET_ADMIN
+        - NET_RAW
+      binds:
+        - ./configs/r1/daemons:/etc/frr/daemons
+        - ./configs/r1/frr.conf:/etc/frr/frr.conf
+    r2:
+      kind: linux
+      image: local/frr-rift:dev
+      mgmt-ipv4: 172.20.20.21
+      cap-add:
+        - NET_ADMIN
+        - NET_RAW
+      binds:
+        - ./configs/r2/daemons:/etc/frr/daemons
+        - ./configs/r2/frr.conf:/etc/frr/frr.conf
+    r3:
+      kind: linux
+      image: local/frr-rift:dev
+      mgmt-ipv4: 172.20.20.12
+      cap-add:
+        - NET_ADMIN
+        - NET_RAW
+      binds:
+        - ./configs/r3/daemons:/etc/frr/daemons
+        - ./configs/r3/frr.conf:/etc/frr/frr.conf
+    r4:
+      kind: linux
+      image: local/frr-rift:dev
+      mgmt-ipv4: 172.20.20.22
+      cap-add:
+        - NET_ADMIN
+        - NET_RAW
+      binds:
+        - ./configs/r4/daemons:/etc/frr/daemons
+        - ./configs/r4/frr.conf:/etc/frr/frr.conf
+    r5:
+      kind: linux
+      image: local/frr-rift:dev
+      mgmt-ipv4: 172.20.20.23
+      cap-add:
+        - NET_ADMIN
+        - NET_RAW
+      binds:
+        - ./configs/r5/daemons:/etc/frr/daemons
+        - ./configs/r5/frr.conf:/etc/frr/frr.conf
+    r6:
+      kind: linux
+      image: local/frr-rift:dev
+      mgmt-ipv4: 172.20.20.24
+      cap-add:
+        - NET_ADMIN
+        - NET_RAW
+      binds:
+        - ./configs/r6/daemons:/etc/frr/daemons
+        - ./configs/r6/frr.conf:/etc/frr/frr.conf
