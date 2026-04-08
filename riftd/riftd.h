@@ -27,5 +27,6 @@ void rift_show_neighbors(struct vty *vty);
 void rift_show_neighbors_detail(struct vty *vty);
 void rift_show_tie_db(struct vty *vty, bool detail);
 void rift_show_routes(struct vty *vty);
+void rift_show_config(struct vty *vty);
 
 #endif /* FRR_RIFTD_RIFTD_H */

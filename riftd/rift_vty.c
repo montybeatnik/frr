@@ -70,6 +70,15 @@ DEFUN(show_rift_routes, show_rift_routes_cmd, "show rift routes",
 	return CMD_SUCCESS;
 }
 
+DEFUN(show_rift_config, show_rift_config_cmd, "show rift config",
+      SHOW_STR
+      "RIFT information\n"
+      "RIFT effective running configuration\n")
+{
+	rift_show_config(vty);
+	return CMD_SUCCESS;
+}
+
 DEFPY(rift_local_node_id, rift_local_node_id_cmd,
       "rift local-node-id (1-4294967295)$node_id",
       "RIFT global configuration\n"
@@ -164,6 +173,8 @@ void rift_vty_init(void)
 	install_element(ENABLE_NODE, &show_rift_tie_db_detail_cmd);
 	install_element(VIEW_NODE, &show_rift_routes_cmd);
 	install_element(ENABLE_NODE, &show_rift_routes_cmd);
+	install_element(VIEW_NODE, &show_rift_config_cmd);
+	install_element(ENABLE_NODE, &show_rift_config_cmd);
 
 	install_element(CONFIG_NODE, &rift_local_node_id_cmd);
 	install_element(CONFIG_NODE, &rift_local_level_cmd);

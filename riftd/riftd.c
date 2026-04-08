@@ -1060,6 +1060,36 @@ void rift_show_routes(struct vty *vty)
 	}
 }
 
+void rift_show_config(struct vty *vty)
+{
+	struct listnode *node;
+	struct rift_peer *peer;
+	struct rift_local_prefix *lp;
+	char pbuf[INET_ADDRSTRLEN];
+
+	vty_out(vty, "!\n");
+	vty_out(vty, "rift local-node-id %" PRIu32 "\n", rift.local_node_id);
+	vty_out(vty, "rift local-level %u\n", rift.local_level);
+	vty_out(vty, "rift leaf-level %u\n", rift.leaf_level);
+	vty_out(vty, "rift hello-interval %u\n", rift.hello_interval);
+	vty_out(vty, "rift hold-time %u\n", rift.hold_time);
+
+	if (rift.peers) {
+		for (ALL_LIST_ELEMENTS_RO(rift.peers, node, peer)) {
+			inet_ntop(AF_INET, &peer->addr, pbuf, sizeof(pbuf));
+			vty_out(vty, "rift peer %s\n", pbuf);
+		}
+	}
+
+	if (rift.local_prefixes) {
+		for (ALL_LIST_ELEMENTS_RO(rift.local_prefixes, node, lp)) {
+			inet_ntop(AF_INET, &lp->p.prefix, pbuf, sizeof(pbuf));
+			vty_out(vty, "rift prefix %s/%u\n", pbuf,
+				lp->p.prefixlen);
+		}
+	}
+}
+
 void rift_show_neighbors(struct vty *vty)
 {
 	struct listnode *node;
