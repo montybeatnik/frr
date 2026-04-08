@@ -41,6 +41,7 @@ struct rift_tie_db {
 	uint32_t replace_count;
 	uint32_t refresh_count;
 	uint32_t ignore_count;
+	uint32_t expire_count;
 };
 
 bool rift_tie_key_equal(const struct rift_tie_key *a, const struct rift_tie_key *b);
@@ -55,6 +56,7 @@ void rift_tie_db_finish(struct rift_tie_db *db);
 size_t rift_tie_db_count(const struct rift_tie_db *db);
 int rift_tie_db_upsert(struct rift_tie_db *db, const struct rift_tie *tie,
 		       enum rift_tie_update_action *action_out);
+size_t rift_tie_db_expire(struct rift_tie_db *db, time_t now);
 void rift_tie_db_show(struct vty *vty, const struct rift_tie_db *db, bool detail);
 
 #endif /* FRR_RIFTD_RIFT_TIE_H */

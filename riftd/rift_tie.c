@@ -137,6 +137,40 @@ int rift_tie_db_upsert(struct rift_tie_db *db, const struct rift_tie *new_tie,
 	return 0;
 }
 
+size_t rift_tie_db_expire(struct rift_tie_db *db, time_t now)
+{
+	struct listnode *node;
+	struct listnode *next;
+	struct rift_tie *tie;
+	size_t expired = 0;
+
+	if (!db->ties)
+		return 0;
+
+	for (ALL_LIST_ELEMENTS(db->ties, node, next, tie)) {
+		time_t age;
+
+		/* RFC 9692 Section 6.3.4:
+		 * remove TIEs whose remaining lifetime reaches zero.
+		 */
+		if (tie->lifetime == 0)
+			continue;
+
+		age = now - tie->updated_at;
+		if (age < 0)
+			continue;
+		if ((uint32_t)age < tie->lifetime)
+			continue;
+
+		listnode_delete(db->ties, tie);
+		XFREE(MTYPE_TMP, tie);
+		expired++;
+	}
+
+	db->expire_count += (uint32_t)expired;
+	return expired;
+}
+
 void rift_tie_db_show(struct vty *vty, const struct rift_tie_db *db, bool detail)
 {
 	struct listnode *node;
@@ -145,10 +179,10 @@ void rift_tie_db_show(struct vty *vty, const struct rift_tie_db *db, bool detail
 
 	vty_out(vty, "RIFT TIE database\n");
 	vty_out(vty, "  entries: %zu\n", rift_tie_db_count(db));
-	vty_out(vty, "  adds/replaces/refreshes/ignores: %" PRIu32 "/%" PRIu32
-		 "/%" PRIu32 "/%" PRIu32 "\n",
+	vty_out(vty, "  adds/replaces/refreshes/ignores/expires: %" PRIu32
+		 "/%" PRIu32 "/%" PRIu32 "/%" PRIu32 "/%" PRIu32 "\n",
 		db->add_count, db->replace_count, db->refresh_count,
-		db->ignore_count);
+		db->ignore_count, db->expire_count);
 
 	if (!detail || !db->ties || listcount(db->ties) == 0)
 		return;

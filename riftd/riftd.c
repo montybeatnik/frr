@@ -327,6 +327,7 @@ static void rift_hello_timer(struct event *thread)
 			(void)rift_send_hello_to(peer);
 		}
 	}
+	(void)rift_tie_db_expire(&rift.tie_db, now);
 
 	event_add_timer(master, rift_hello_timer, NULL, rift.hello_interval,
 			&rift.t_hello);
@@ -558,6 +559,7 @@ void rift_show_status(struct vty *vty)
 	vty_out(vty, "  udp-socket: %s\n", rift.sock >= 0 ? "up" : "down");
 	vty_out(vty, "  configured-peers: %zu\n", peers);
 	vty_out(vty, "  tie-db-entries: %zu\n", rift_tie_db_count(&rift.tie_db));
+	vty_out(vty, "  tie-db-expired: %" PRIu32 "\n", rift.tie_db.expire_count);
 	vty_out(vty, "  tie-flood tx/rx: %" PRIu32 "/%" PRIu32 "\n",
 		rift.tie_flood_tx_count, rift.tie_flood_rx_count);
 }
