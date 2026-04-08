@@ -262,8 +262,7 @@ static void rift_zebra_send_route(const struct prefix_ipv4 *p, uint32_t metric,
 
 	zapi_route_init(&api);
 	api.vrf_id = VRF_DEFAULT;
-	/* Temporary owner until a dedicated ZEBRA_ROUTE_RIFT is added. */
-	api.type = ZEBRA_ROUTE_BABEL;
+	api.type = ZEBRA_ROUTE_RIFT;
 	api.safi = SAFI_UNICAST;
 	api.prefix.family = AF_INET;
 	api.prefix.prefixlen = p->prefixlen;
@@ -383,7 +382,7 @@ static void rift_zebra_init(void)
 	rift_zclient = zclient_new(master, &zclient_options_default, NULL, 0);
 	if (!rift_zclient)
 		return;
-	zclient_init(rift_zclient, ZEBRA_ROUTE_BABEL, 0, &rift_privs);
+	zclient_init(rift_zclient, ZEBRA_ROUTE_RIFT, 0, &rift_privs);
 	zclient_start(rift_zclient);
 }
 

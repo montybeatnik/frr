@@ -250,6 +250,10 @@ int zebra2proto(int proto)
 	case ZEBRA_ROUTE_BABEL:
 		proto = RTPROT_BABEL;
 		break;
+	case ZEBRA_ROUTE_RIFT:
+		/* Linux has no dedicated RTPROT_RIFT value; use zebra proto. */
+		proto = RTPROT_ZEBRA;
+		break;
 	case ZEBRA_ROUTE_BGP:
 		proto = RTPROT_BGP;
 		break;

@@ -167,15 +167,16 @@ def zebra_route_string(proto_val):
         21: "bgp-direct",  # ZEBRA_ROUTE_BGP_DIRECT
         22: "bgp-direct-to-nve-groups",  # ZEBRA_ROUTE_BGP_DIRECT_EXT
         23: "babel",  # ZEBRA_ROUTE_BABEL
-        24: "sharp",  # ZEBRA_ROUTE_SHARP
-        25: "pbr",  # ZEBRA_ROUTE_PBR
-        26: "bfd",  # ZEBRA_ROUTE_BFD
-        27: "openfabric",  # ZEBRA_ROUTE_OPENFABRIC
-        28: "vrrp",  # ZEBRA_ROUTE_VRRP
-        29: "zebra",  # ZEBRA_ROUTE_NHG (canonical name is "zebra" per route_types.txt)
-        30: "srte",  # ZEBRA_ROUTE_SRTE
-        31: "table-direct",  # ZEBRA_ROUTE_TABLE_DIRECT
-        32: "any",  # ZEBRA_ROUTE_ALL
+        24: "rift",  # ZEBRA_ROUTE_RIFT
+        25: "sharp",  # ZEBRA_ROUTE_SHARP
+        26: "pbr",  # ZEBRA_ROUTE_PBR
+        27: "bfd",  # ZEBRA_ROUTE_BFD
+        28: "openfabric",  # ZEBRA_ROUTE_OPENFABRIC
+        29: "vrrp",  # ZEBRA_ROUTE_VRRP
+        30: "zebra",  # ZEBRA_ROUTE_NHG (canonical name is "zebra" per route_types.txt)
+        31: "srte",  # ZEBRA_ROUTE_SRTE
+        32: "table-direct",  # ZEBRA_ROUTE_TABLE_DIRECT
+        33: "any",  # ZEBRA_ROUTE_ALL
     }
     return zebra_routes.get(proto_val, f"unknown_proto_{proto_val}")
 

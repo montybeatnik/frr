@@ -104,12 +104,16 @@ module frr-route-types {
         value 23;
         description "Babel route";
       }
-      enum sharp {
+      enum rift {
         value 24;
+        description "RIFT route";
+      }
+      enum sharp {
+        value 25;
         description "SHARP route";
       }
       enum openfabric {
-        value 27;
+        value 28;
         description "Openfabric route";
       }
     }
@@ -170,12 +174,16 @@ module frr-route-types {
         value 23;
         description "Babel route";
       }
-      enum sharp {
+      enum rift {
         value 24;
+        description "RIFT route";
+      }
+      enum sharp {
+        value 25;
         description "SHARP route";
       }
       enum openfabric {
-        value 27;
+        value 28;
         description "OpenFabric route";
       }
     }
