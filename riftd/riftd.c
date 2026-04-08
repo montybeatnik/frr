@@ -657,6 +657,12 @@ static void rift_hello_timer(struct event *thread)
 			if (rift_should_age_out(peer->is_up, peer->last_rx, now,
 						rift.hold_time)) {
 				peer->valid_rx_streak = 0;
+				/* Neighbor may restart with a new sequence base after
+				 * hold expiry; clear replay baseline so adjacency can
+				 * reform.
+				 */
+				peer->rx_count = 0;
+				peer->last_rx_seq = 0;
 				rift_peer_set_lie_state(
 					peer, RIFT_LIE_ONE_WAY,
 					RIFT_LIE_REASON_HOLD_EXPIRED);
@@ -712,7 +718,9 @@ static void rift_rx_read(struct event *thread)
 				continue;
 
 			rx_seq = ntohl(pkt.tx_seq);
-			if (rift_should_drop_replay(peer->rx_count, peer->last_rx_seq,
+			if (peer->is_up &&
+			    rift_should_drop_replay(peer->rx_count,
+						    peer->last_rx_seq,
 						    rx_seq)) {
 				peer->rx_replay_drop_count++;
 				continue;
