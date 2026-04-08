@@ -242,8 +242,10 @@ static void rift_routes_recompute(void)
 	if (!rift.routes)
 		return;
 
-	for (ALL_LIST_ELEMENTS(rift.routes, node, next, route))
+	for (ALL_LIST_ELEMENTS(rift.routes, node, next, route)) {
+		list_delete_node(rift.routes, node);
 		XFREE(MTYPE_TMP, route);
+	}
 
 	rift_tie_db_foreach(&rift.tie_db, rift_route_recompute_cb, rift.routes);
 }
