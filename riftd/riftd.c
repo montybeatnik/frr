@@ -157,6 +157,8 @@ static void rift_flood_tie_southbound(const struct rift_tie *tie,
 				      const struct rift_peer *except_peer);
 static void rift_routes_recompute(void);
 static void rift_zebra_sync_routes(void);
+static void rift_tie_self_update(void);
+static void rift_local_prefixes_reoriginate(void);
 
 static void rift_peer_set_state(struct rift_peer *peer, bool up)
 {
@@ -173,6 +175,8 @@ static void
 rift_peer_set_lie_state(struct rift_peer *peer, enum rift_lie_state new_state,
 			enum rift_lie_transition_reason reason)
 {
+	bool was_up = peer->is_up;
+
 	if (peer->lie_state == new_state)
 		return;
 
@@ -182,6 +186,14 @@ rift_peer_set_lie_state(struct rift_peer *peer, enum rift_lie_state new_state,
 	peer->lie_state_changes++;
 
 	rift_peer_set_state(peer, new_state == RIFT_LIE_THREE_WAY);
+	/* If adjacency just became usable, re-originate self TIEs so any
+	 * previously configured data (e.g. prefixes loaded at startup) is
+	 * flooded to the now-up neighbor.
+	 */
+	if (!was_up && peer->is_up) {
+		rift_tie_self_update();
+		rift_local_prefixes_reoriginate();
+	}
 	rift_zebra_sync_routes();
 }
 
