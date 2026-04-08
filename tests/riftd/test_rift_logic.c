@@ -3,6 +3,7 @@
  * Unit tests for RIFT pure logic helpers.
  */
 #include <zebra.h>
+#include <string.h>
 
 #include "riftd/rift_logic.h"
 
@@ -69,6 +70,19 @@ int main(int argc, char **argv)
 	expect_bool("dir-east-west",
 		    rift_neighbor_direction_from_levels(1, 1) ==
 			    RIFT_DIR_EAST_WEST,
+		    true);
+	expect_bool("lie-state-streak-0",
+		    rift_lie_state_for_valid_rx(0) == RIFT_LIE_ONE_WAY, true);
+	expect_bool("lie-state-streak-1",
+		    rift_lie_state_for_valid_rx(1) == RIFT_LIE_TWO_WAY, true);
+	expect_bool("lie-state-streak-2",
+		    rift_lie_state_for_valid_rx(2) == RIFT_LIE_THREE_WAY, true);
+	expect_bool("lie-state-name", strcmp(rift_lie_state_name(RIFT_LIE_TWO_WAY),
+					    "TwoWay") == 0,
+		    true);
+	expect_bool("lie-reason-name",
+		    strcmp(rift_lie_reason_name(RIFT_LIE_REASON_HOLD_EXPIRED),
+			   "HoldExpired") == 0,
 		    true);
 
 	printf("final tally: %s\n", fail ? "FAILED" : "ok");

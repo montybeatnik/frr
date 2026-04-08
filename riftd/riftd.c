@@ -39,12 +39,17 @@ struct rift_peer {
 	uint32_t rx_count;
 	uint32_t rx_replay_drop_count;
 	uint32_t rx_invalid_level_drop_count;
+	uint32_t valid_rx_streak;
 	uint32_t last_rx_node_id;
 	uint32_t last_rx_seq;
 	uint8_t last_rx_level;
 	enum rift_neighbor_direction direction;
+	enum rift_lie_state lie_state;
+	enum rift_lie_transition_reason last_lie_reason;
 	time_t last_rx;
 	time_t up_since;
+	time_t lie_state_since;
+	uint32_t lie_state_changes;
 	uint32_t state_changes;
 	bool is_up;
 };
@@ -88,6 +93,21 @@ static void rift_peer_set_state(struct rift_peer *peer, bool up)
 	peer->state_changes++;
 	if (up)
 		peer->up_since = time(NULL);
+}
+
+static void
+rift_peer_set_lie_state(struct rift_peer *peer, enum rift_lie_state new_state,
+			enum rift_lie_transition_reason reason)
+{
+	if (peer->lie_state == new_state)
+		return;
+
+	peer->lie_state = new_state;
+	peer->last_lie_reason = reason;
+	peer->lie_state_since = time(NULL);
+	peer->lie_state_changes++;
+
+	rift_peer_set_state(peer, new_state == RIFT_LIE_THREE_WAY);
 }
 
 static struct rift_peer *rift_peer_lookup(struct in_addr addr)
@@ -172,8 +192,12 @@ static void rift_hello_timer(struct event *thread)
 	if (rift.sock >= 0) {
 		for (ALL_LIST_ELEMENTS_RO(rift.peers, node, peer)) {
 			if (rift_should_age_out(peer->is_up, peer->last_rx, now,
-						rift.hold_time))
-				rift_peer_set_state(peer, false);
+						rift.hold_time)) {
+				peer->valid_rx_streak = 0;
+				rift_peer_set_lie_state(
+					peer, RIFT_LIE_ONE_WAY,
+					RIFT_LIE_REASON_HOLD_EXPIRED);
+			}
 			(void)rift_send_hello_to(peer);
 		}
 	}
@@ -235,7 +259,14 @@ static void rift_rx_read(struct event *thread)
 		peer->direction = rift_neighbor_direction_from_levels(
 			rift.local_level, peer->last_rx_level);
 		peer->last_rx = time(NULL);
-		rift_peer_set_state(peer, true);
+		peer->valid_rx_streak++;
+		/* RFC 9692 Section 6.2.1 LIE FSM scaffolding:
+		 * drive OneWay/TwoWay/ThreeWay progression from consecutive
+		 * valid hellos until full FSM procedures are implemented.
+		 */
+		rift_peer_set_lie_state(
+			peer, rift_lie_state_for_valid_rx(peer->valid_rx_streak),
+			RIFT_LIE_REASON_VALID_HELLO);
 	}
 
 	event_add_read(master, rift_rx_read, NULL, rift.sock, &rift.t_read);
@@ -316,6 +347,9 @@ int rift_peer_set(struct in_addr addr, bool present)
 		peer = XCALLOC(MTYPE_TMP, sizeof(*peer));
 		peer->addr = addr;
 		peer->direction = RIFT_DIR_INVALID;
+		peer->lie_state = RIFT_LIE_ONE_WAY;
+		peer->last_lie_reason = RIFT_LIE_REASON_NONE;
+		peer->lie_state_since = time(NULL);
 		listnode_add(rift.peers, peer);
 		return 0;
 	}
@@ -356,8 +390,9 @@ void rift_show_neighbors(struct vty *vty)
 		return;
 	}
 
-	vty_out(vty, "%-16s %-8s %-8s %-8s %-10s %-10s %-10s\n", "Peer",
-		"State", "Tx", "Rx", "NodeID", "Level", "Direction");
+	vty_out(vty, "%-16s %-10s %-8s %-8s %-8s %-10s %-10s %-10s\n",
+		"Peer", "LIEState", "Adj", "Tx", "Rx", "NodeID", "Level",
+		"Direction");
 	for (ALL_LIST_ELEMENTS_RO(rift.peers, node, peer)) {
 		inet_ntop(AF_INET, &peer->addr, addr, sizeof(addr));
 		switch (peer->direction) {
@@ -376,11 +411,11 @@ void rift_show_neighbors(struct vty *vty)
 		}
 
 		vty_out(vty,
-			"%-16s %-8s %-8" PRIu32 " %-8" PRIu32 " %-10" PRIu32
+			"%-16s %-10s %-8s %-8" PRIu32 " %-8" PRIu32 " %-10" PRIu32
 			" %-10u %-10s",
-			addr, peer->is_up ? "Up" : "Down", peer->tx_count,
-			peer->rx_count, peer->last_rx_node_id, peer->last_rx_level,
-			dir);
+			addr, rift_lie_state_name(peer->lie_state),
+			peer->is_up ? "Up" : "Down", peer->tx_count, peer->rx_count,
+			peer->last_rx_node_id, peer->last_rx_level, dir);
 
 		if (peer->is_up)
 			vty_out(vty, " last-heard=%lds ago\n",
@@ -406,12 +441,20 @@ void rift_show_neighbors_detail(struct vty *vty)
 		inet_ntop(AF_INET, &peer->addr, addr, sizeof(addr));
 		vty_out(vty, "Peer %s\n", addr);
 		vty_out(vty, "  state: %s\n", peer->is_up ? "Up" : "Down");
+		vty_out(vty, "  lie-state: %s\n",
+			rift_lie_state_name(peer->lie_state));
+		vty_out(vty, "  lie-state-reason: %s\n",
+			rift_lie_reason_name(peer->last_lie_reason));
+		vty_out(vty, "  lie-state-changes: %" PRIu32 "\n",
+			peer->lie_state_changes);
 		vty_out(vty, "  tx-count: %" PRIu32 "\n", peer->tx_count);
 		vty_out(vty, "  rx-count: %" PRIu32 "\n", peer->rx_count);
 		vty_out(vty, "  rx-replay-drops: %" PRIu32 "\n",
 			peer->rx_replay_drop_count);
 		vty_out(vty, "  rx-invalid-level-drops: %" PRIu32 "\n",
 			peer->rx_invalid_level_drop_count);
+		vty_out(vty, "  rx-valid-streak: %" PRIu32 "\n",
+			peer->valid_rx_streak);
 		vty_out(vty, "  state-changes: %" PRIu32 "\n",
 			peer->state_changes);
 		vty_out(vty, "  remote-node-id: %" PRIu32 "\n",
@@ -424,6 +467,9 @@ void rift_show_neighbors_detail(struct vty *vty)
 		if (peer->is_up && peer->up_since > 0)
 			vty_out(vty, "  up-for: %lds\n",
 				(long)(now - peer->up_since));
+		if (peer->lie_state_since > 0)
+			vty_out(vty, "  lie-state-for: %lds\n",
+				(long)(now - peer->lie_state_since));
 		vty_out(vty, "!\n");
 	}
 }

@@ -52,3 +52,44 @@ rift_neighbor_direction_from_levels(uint8_t local_level, uint8_t remote_level)
 		return RIFT_DIR_SOUTHBOUND;
 	return RIFT_DIR_EAST_WEST;
 }
+
+enum rift_lie_state rift_lie_state_for_valid_rx(uint32_t valid_rx_streak)
+{
+	/* RFC 9692 Section 6.2.1 defines an LIE FSM with OneWay and ThreeWay
+	 * states; we keep an explicit intermediate TwoWay scaffolding state
+	 * during bring-up to make transition debugging visible.
+	 */
+	if (valid_rx_streak == 0)
+		return RIFT_LIE_ONE_WAY;
+	if (valid_rx_streak == 1)
+		return RIFT_LIE_TWO_WAY;
+	return RIFT_LIE_THREE_WAY;
+}
+
+const char *rift_lie_state_name(enum rift_lie_state state)
+{
+	switch (state) {
+	case RIFT_LIE_ONE_WAY:
+		return "OneWay";
+	case RIFT_LIE_TWO_WAY:
+		return "TwoWay";
+	case RIFT_LIE_THREE_WAY:
+		return "ThreeWay";
+	}
+
+	return "Unknown";
+}
+
+const char *rift_lie_reason_name(enum rift_lie_transition_reason reason)
+{
+	switch (reason) {
+	case RIFT_LIE_REASON_NONE:
+		return "None";
+	case RIFT_LIE_REASON_VALID_HELLO:
+		return "ValidHello";
+	case RIFT_LIE_REASON_HOLD_EXPIRED:
+		return "HoldExpired";
+	}
+
+	return "Unknown";
+}
