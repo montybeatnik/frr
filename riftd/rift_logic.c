@@ -53,6 +53,15 @@ rift_neighbor_direction_from_levels(uint8_t local_level, uint8_t remote_level)
 	return RIFT_DIR_EAST_WEST;
 }
 
+bool rift_should_flood_tie_to_neighbor(enum rift_neighbor_direction direction,
+				       bool neighbor_is_up)
+{
+	/* RFC 9692 Section 6.3.1:
+	 * northbound flooding uses neighbors above this node.
+	 */
+	return neighbor_is_up && direction == RIFT_DIR_NORTHBOUND;
+}
+
 enum rift_lie_state rift_lie_state_for_valid_rx(uint32_t valid_rx_streak)
 {
 	/* RFC 9692 Section 6.2.1 defines an LIE FSM with OneWay and ThreeWay

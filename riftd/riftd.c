@@ -24,6 +24,8 @@
 #define RIFT_HELLO_MAGIC 0x52494654U
 #define RIFT_HELLO_VERSION 1
 #define RIFT_LIE_UDP_PORT 914
+#define RIFT_TIE_MAGIC 0x52465454U
+#define RIFT_TIE_VERSION 1
 
 struct rift_hello_wire {
 	uint32_t magic;
@@ -34,6 +36,17 @@ struct rift_hello_wire {
 	uint32_t tx_seq;
 } __attribute__((packed));
 
+struct rift_tie_wire {
+	uint32_t magic;
+	uint8_t version;
+	uint8_t tie_type;
+	uint16_t level;
+	uint32_t originator;
+	uint32_t tie_nr;
+	uint32_t seq;
+	uint32_t lifetime;
+} __attribute__((packed));
+
 struct rift_peer {
 	struct in_addr addr;
 	uint32_t tx_count;
@@ -41,6 +54,9 @@ struct rift_peer {
 	uint32_t rx_replay_drop_count;
 	uint32_t rx_invalid_level_drop_count;
 	uint32_t valid_rx_streak;
+	uint32_t tie_tx_count;
+	uint32_t tie_rx_count;
+	uint32_t tie_rx_ignored_count;
 	uint32_t last_rx_node_id;
 	uint32_t last_rx_seq;
 	uint8_t last_rx_level;
@@ -69,6 +85,8 @@ struct rift_ctx {
 	uint32_t tx_seq;
 	uint32_t self_tie_seq;
 	struct rift_tie_db tie_db;
+	uint32_t tie_flood_tx_count;
+	uint32_t tie_flood_rx_count;
 };
 
 extern struct event_loop *master;
@@ -87,6 +105,10 @@ static struct rift_ctx rift = {
 	.tx_seq = 0,
 	.self_tie_seq = 0,
 };
+
+static int rift_send_tie_to(const struct rift_tie *tie, struct rift_peer *peer);
+static void rift_flood_tie_northbound(const struct rift_tie *tie,
+				      const struct rift_peer *except_peer);
 
 static void rift_peer_set_state(struct rift_peer *peer, bool up)
 {
@@ -132,11 +154,15 @@ static void rift_tie_self_update(void)
 		.self_originated = true,
 		.updated_at = time(NULL),
 	};
+	enum rift_tie_update_action action;
 
-	(void)rift_tie_db_upsert(&rift.tie_db, &tie, NULL);
+	(void)rift_tie_db_upsert(&rift.tie_db, &tie, &action);
+	if (action != RIFT_TIE_ACT_IGNORE)
+		rift_flood_tie_northbound(&tie, NULL);
 }
 
-static void rift_tie_remote_update(uint32_t node_id, uint8_t level, uint32_t seq)
+static void rift_tie_remote_update(uint32_t node_id, uint8_t level, uint32_t seq,
+				   const struct rift_peer *source_peer)
 {
 	/* RFC 9692 Sections 6.3.1 and 6.3.4:
 	 * each accepted neighbor advertisement is represented as a node-TIE
@@ -155,8 +181,11 @@ static void rift_tie_remote_update(uint32_t node_id, uint8_t level, uint32_t seq
 		.self_originated = false,
 		.updated_at = time(NULL),
 	};
+	enum rift_tie_update_action action;
 
-	(void)rift_tie_db_upsert(&rift.tie_db, &tie, NULL);
+	(void)rift_tie_db_upsert(&rift.tie_db, &tie, &action);
+	if (action != RIFT_TIE_ACT_IGNORE)
+		rift_flood_tie_northbound(&tie, source_peer);
 }
 
 static struct rift_peer *rift_peer_lookup(struct in_addr addr)
@@ -231,6 +260,54 @@ static int rift_send_hello_to(struct rift_peer *peer)
 	return -1;
 }
 
+static int rift_send_tie_to(const struct rift_tie *tie, struct rift_peer *peer)
+{
+	struct sockaddr_in dst = {};
+	struct rift_tie_wire pkt = {
+		.magic = htonl(RIFT_TIE_MAGIC),
+		.version = RIFT_TIE_VERSION,
+		.tie_type = (uint8_t)tie->key.type,
+		.level = htons(tie->level),
+		.originator = htonl(tie->key.originator),
+		.tie_nr = htonl(tie->key.tie_nr),
+		.seq = htonl(tie->seq),
+		.lifetime = htonl(tie->lifetime),
+	};
+	ssize_t rv;
+
+	dst.sin_family = AF_INET;
+	dst.sin_addr = peer->addr;
+	dst.sin_port = htons(RIFT_LIE_UDP_PORT);
+
+	rv = sendto(rift.sock, &pkt, sizeof(pkt), 0, (struct sockaddr *)&dst,
+		    sizeof(dst));
+	if (rv == (ssize_t)sizeof(pkt)) {
+		peer->tie_tx_count++;
+		rift.tie_flood_tx_count++;
+		return 0;
+	}
+
+	return -1;
+}
+
+static void rift_flood_tie_northbound(const struct rift_tie *tie,
+				      const struct rift_peer *except_peer)
+{
+	struct listnode *node;
+	struct rift_peer *peer;
+
+	if (rift.sock < 0)
+		return;
+
+	for (ALL_LIST_ELEMENTS_RO(rift.peers, node, peer)) {
+		if (except_peer && peer == except_peer)
+			continue;
+		if (!rift_should_flood_tie_to_neighbor(peer->direction, peer->is_up))
+			continue;
+		(void)rift_send_tie_to(tie, peer);
+	}
+}
+
 static void rift_hello_timer(struct event *thread)
 {
 	(void)thread;
@@ -261,12 +338,12 @@ static void rift_rx_read(struct event *thread)
 	while (true) {
 		struct sockaddr_in src = {};
 		socklen_t srclen = sizeof(src);
-		struct rift_hello_wire pkt;
+		uint8_t buf[128];
 		ssize_t nread;
 		struct rift_peer *peer;
-		uint32_t rx_seq;
+		uint32_t magic;
 
-		nread = recvfrom(rift.sock, &pkt, sizeof(pkt), 0,
+		nread = recvfrom(rift.sock, buf, sizeof(buf), 0,
 				 (struct sockaddr *)&src, &srclen);
 		if (nread < 0) {
 			if (errno == EAGAIN || errno == EWOULDBLOCK)
@@ -274,50 +351,99 @@ static void rift_rx_read(struct event *thread)
 			break;
 		}
 
-		if (nread != (ssize_t)sizeof(pkt))
+		if ((size_t)nread < sizeof(uint32_t))
 			continue;
 
-		if (ntohl(pkt.magic) != RIFT_HELLO_MAGIC ||
-		    pkt.version != RIFT_HELLO_VERSION)
-			continue;
+		memcpy(&magic, buf, sizeof(magic));
+		magic = ntohl(magic);
 
 		peer = rift_peer_lookup(src.sin_addr);
 		if (!peer)
 			continue;
 
-		rx_seq = ntohl(pkt.tx_seq);
-		if (rift_should_drop_replay(peer->rx_count, peer->last_rx_seq,
-					    rx_seq)) {
-			peer->rx_replay_drop_count++;
-			continue;
-		}
-		/* RFC 9692 Section 6.1 ("minimally valid" LIE condition 6):
-		 * adjacency depends on compatible levels.
-		 */
-		if (!rift_is_valid_level_adjacency(
-			    rift.local_level, pkt.level, rift.leaf_level,
-			    rift.leaf_2_leaf_ok)) {
-			peer->rx_invalid_level_drop_count++;
+		if (magic == RIFT_HELLO_MAGIC) {
+			struct rift_hello_wire pkt;
+			uint32_t rx_seq;
+
+			if (nread != (ssize_t)sizeof(pkt))
+				continue;
+
+			memcpy(&pkt, buf, sizeof(pkt));
+			if (pkt.version != RIFT_HELLO_VERSION)
+				continue;
+
+			rx_seq = ntohl(pkt.tx_seq);
+			if (rift_should_drop_replay(peer->rx_count, peer->last_rx_seq,
+						    rx_seq)) {
+				peer->rx_replay_drop_count++;
+				continue;
+			}
+			/* RFC 9692 Section 6.1 ("minimally valid" LIE condition 6):
+			 * adjacency depends on compatible levels.
+			 */
+			if (!rift_is_valid_level_adjacency(
+				    rift.local_level, pkt.level, rift.leaf_level,
+				    rift.leaf_2_leaf_ok)) {
+				peer->rx_invalid_level_drop_count++;
+				continue;
+			}
+
+			peer->rx_count++;
+			peer->last_rx_node_id = ntohl(pkt.node_id);
+			peer->last_rx_level = pkt.level;
+			peer->last_rx_seq = rx_seq;
+			peer->direction = rift_neighbor_direction_from_levels(
+				rift.local_level, peer->last_rx_level);
+			rift_tie_remote_update(peer->last_rx_node_id, peer->last_rx_level,
+					       peer->last_rx_seq, peer);
+			peer->last_rx = time(NULL);
+			peer->valid_rx_streak++;
+			/* RFC 9692 Section 6.2.1 LIE FSM scaffolding:
+			 * drive OneWay/TwoWay/ThreeWay progression from consecutive
+			 * valid hellos until full FSM procedures are implemented.
+			 */
+			rift_peer_set_lie_state(peer,
+					rift_lie_state_for_valid_rx(peer->valid_rx_streak),
+					RIFT_LIE_REASON_VALID_HELLO);
 			continue;
 		}
 
-		peer->rx_count++;
-		peer->last_rx_node_id = ntohl(pkt.node_id);
-		peer->last_rx_level = pkt.level;
-		peer->last_rx_seq = rx_seq;
-		peer->direction = rift_neighbor_direction_from_levels(
-			rift.local_level, peer->last_rx_level);
-		rift_tie_remote_update(peer->last_rx_node_id, peer->last_rx_level,
-				       peer->last_rx_seq);
-		peer->last_rx = time(NULL);
-		peer->valid_rx_streak++;
-		/* RFC 9692 Section 6.2.1 LIE FSM scaffolding:
-		 * drive OneWay/TwoWay/ThreeWay progression from consecutive
-		 * valid hellos until full FSM procedures are implemented.
-		 */
-		rift_peer_set_lie_state(
-			peer, rift_lie_state_for_valid_rx(peer->valid_rx_streak),
-			RIFT_LIE_REASON_VALID_HELLO);
+		if (magic == RIFT_TIE_MAGIC) {
+			struct rift_tie_wire pkt;
+			struct rift_tie tie;
+			enum rift_tie_update_action action;
+
+			if (nread != (ssize_t)sizeof(pkt))
+				continue;
+
+			memcpy(&pkt, buf, sizeof(pkt));
+			if (pkt.version != RIFT_TIE_VERSION)
+				continue;
+
+			tie.key.originator = ntohl(pkt.originator);
+			tie.key.type = pkt.tie_type;
+			tie.key.tie_nr = ntohl(pkt.tie_nr);
+			tie.seq = ntohl(pkt.seq);
+			tie.lifetime = ntohl(pkt.lifetime);
+			tie.level = ntohs(pkt.level);
+			tie.self_originated = false;
+			tie.updated_at = time(NULL);
+
+			peer->tie_rx_count++;
+			rift.tie_flood_rx_count++;
+
+			(void)rift_tie_db_upsert(&rift.tie_db, &tie, &action);
+			if (action == RIFT_TIE_ACT_IGNORE) {
+				peer->tie_rx_ignored_count++;
+				continue;
+			}
+
+			/* RFC 9692 Section 6.3.1 northbound flooding rule:
+			 * accepted TIEs are propagated northbound.
+			 */
+			rift_flood_tie_northbound(&tie, peer);
+			continue;
+		}
 	}
 
 	event_add_read(master, rift_rx_read, NULL, rift.sock, &rift.t_read);
@@ -432,6 +558,8 @@ void rift_show_status(struct vty *vty)
 	vty_out(vty, "  udp-socket: %s\n", rift.sock >= 0 ? "up" : "down");
 	vty_out(vty, "  configured-peers: %zu\n", peers);
 	vty_out(vty, "  tie-db-entries: %zu\n", rift_tie_db_count(&rift.tie_db));
+	vty_out(vty, "  tie-flood tx/rx: %" PRIu32 "/%" PRIu32 "\n",
+		rift.tie_flood_tx_count, rift.tie_flood_rx_count);
 }
 
 void rift_show_neighbors(struct vty *vty)
@@ -506,6 +634,10 @@ void rift_show_neighbors_detail(struct vty *vty)
 			peer->lie_state_changes);
 		vty_out(vty, "  tx-count: %" PRIu32 "\n", peer->tx_count);
 		vty_out(vty, "  rx-count: %" PRIu32 "\n", peer->rx_count);
+		vty_out(vty, "  tie-tx-count: %" PRIu32 "\n", peer->tie_tx_count);
+		vty_out(vty, "  tie-rx-count: %" PRIu32 "\n", peer->tie_rx_count);
+		vty_out(vty, "  tie-rx-ignored: %" PRIu32 "\n",
+			peer->tie_rx_ignored_count);
 		vty_out(vty, "  rx-replay-drops: %" PRIu32 "\n",
 			peer->rx_replay_drop_count);
 		vty_out(vty, "  rx-invalid-level-drops: %" PRIu32 "\n",
