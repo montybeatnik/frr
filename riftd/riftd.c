@@ -221,11 +221,28 @@ rift_local_prefix_lookup(const struct prefix_ipv4 *p)
 	return NULL;
 }
 
-static bool rift_pick_northbound_nexthop(struct in_addr *nexthop)
+static bool rift_pick_route_nexthop(uint32_t originator, struct in_addr *nexthop)
 {
 	struct listnode *node;
 	struct rift_peer *peer;
 
+	/* Prefer the directly attached southbound neighbor that originated
+	 * this prefix (spine installing child routes).
+	 */
+	for (ALL_LIST_ELEMENTS_RO(rift.peers, node, peer)) {
+		if (!peer->is_up)
+			continue;
+		if (peer->direction != RIFT_DIR_SOUTHBOUND)
+			continue;
+		if (peer->last_rx_node_id != originator)
+			continue;
+		*nexthop = peer->addr;
+		return true;
+	}
+
+	/* Otherwise, use an available northbound parent as fallback
+	 * (leaf installing non-local routes).
+	 */
 	for (ALL_LIST_ELEMENTS_RO(rift.peers, node, peer)) {
 		if (!peer->is_up)
 			continue;
@@ -294,14 +311,6 @@ static void rift_zebra_sync_routes(void)
 	if (!rift_zclient || !rift.fib_routes || !rift.routes)
 		return;
 
-	if (!rift_pick_northbound_nexthop(&nexthop)) {
-		for (ALL_LIST_ELEMENTS_RO(rift.fib_routes, node, fib))
-			rift_zebra_send_route(&fib->p, 0, &fib->nexthop,
-					      ZEBRA_ROUTE_DELETE);
-		rift_fib_routes_clear();
-		return;
-	}
-
 	for (ALL_LIST_ELEMENTS_RO(rift.fib_routes, node, fib))
 		rift_zebra_send_route(&fib->p, 0, &fib->nexthop, ZEBRA_ROUTE_DELETE);
 	rift_fib_routes_clear();
@@ -310,6 +319,8 @@ static void rift_zebra_sync_routes(void)
 		struct rift_fib_route *new_fib;
 
 		if (route->self_originated)
+			continue;
+		if (!rift_pick_route_nexthop(route->originator, &nexthop))
 			continue;
 
 		rift_zebra_send_route(&route->p, route->metric, &nexthop,
