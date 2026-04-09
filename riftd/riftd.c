@@ -158,6 +158,7 @@ static void rift_flood_tie_southbound(const struct rift_tie *tie,
 static void rift_flood_prefix_tie_directional(const struct rift_tie *tie,
 					      const struct rift_peer *source_peer);
 static void rift_replay_prefix_ties_to_peer(struct rift_peer *peer);
+static bool rift_prefix_is_covered_by_local_aggregate(const struct rift_tie *tie);
 static void rift_routes_recompute(void);
 static void rift_zebra_sync_routes(void);
 static void rift_tie_self_update(void);
@@ -676,20 +677,24 @@ static void rift_flood_prefix_tie_directional(const struct rift_tie *tie,
 {
 	if (!source_peer) {
 		/* RFC 9692 Section 6.4:
-		 * locally originated leaf prefixes are advertised northbound.
+		 * leaves advertise local specifics northbound; higher-level
+		 * nodes advertise local summaries/defaults southbound.
 		 */
-		rift_flood_tie_northbound(tie, NULL);
+		if (rift.local_level == rift.leaf_level)
+			rift_flood_tie_northbound(tie, NULL);
+		else
+			rift_flood_tie_southbound(tie, NULL);
 		return;
 	}
 
 	if (source_peer->direction == RIFT_DIR_SOUTHBOUND) {
-		/* Learned from below at a higher-level node:
-		 * keep northbound propagation and also advertise to other
-		 * southbound neighbors (excluding source) so leaves receive
-		 * reachable prefixes in this scaffolding implementation.
+		/* Learned from below: always propagate northbound.
+		 * Southbound specifics are only sent as disaggregation when
+		 * no local aggregate covers this prefix.
 		 */
 		rift_flood_tie_northbound(tie, source_peer);
-		rift_flood_tie_southbound(tie, source_peer);
+		if (!rift_prefix_is_covered_by_local_aggregate(tie))
+			rift_flood_tie_southbound(tie, source_peer);
 		return;
 	}
 
@@ -700,6 +705,41 @@ static void rift_flood_prefix_tie_directional(const struct rift_tie *tie,
 	}
 
 	/* East-west handling is deferred in this scaffolding phase. */
+}
+
+static bool rift_prefix_is_covered_by_local_aggregate(const struct rift_tie *tie)
+{
+	struct listnode *node;
+	struct rift_tie *candidate;
+	uint32_t prefix;
+
+	if (!tie || tie->key.type != RIFT_TIE_TYPE_PREFIX || !tie->has_prefix)
+		return false;
+
+	if (!rift.tie_db.ties)
+		return false;
+
+	prefix = ntohl(tie->prefix.s_addr);
+	for (ALL_LIST_ELEMENTS_RO(rift.tie_db.ties, node, candidate)) {
+		uint32_t agg;
+		uint32_t mask;
+
+		if (candidate->key.type != RIFT_TIE_TYPE_PREFIX)
+			continue;
+		if (!candidate->has_prefix || !candidate->self_originated)
+			continue;
+		if (candidate->prefixlen >= tie->prefixlen)
+			continue;
+
+		agg = ntohl(candidate->prefix.s_addr);
+		mask = (candidate->prefixlen == 0)
+			       ? 0
+			       : (0xFFFFFFFFu << (32 - candidate->prefixlen));
+		if ((agg & mask) == (prefix & mask))
+			return true;
+	}
+
+	return false;
 }
 
 struct rift_prefix_replay_ctx {
@@ -715,13 +755,16 @@ static int rift_prefix_replay_cb(const struct rift_tie *tie, void *arg)
 
 	/* Replay only what the peer should receive by direction. */
 	if (ctx->peer->direction == RIFT_DIR_NORTHBOUND) {
-		if (tie->self_originated)
+		if (tie->self_originated && rift.local_level == rift.leaf_level)
 			(void)rift_send_tie_to(tie, ctx->peer);
 		return 0;
 	}
 
 	if (ctx->peer->direction == RIFT_DIR_SOUTHBOUND) {
-		if (!tie->self_originated)
+		if (tie->self_originated && rift.local_level > rift.leaf_level)
+			(void)rift_send_tie_to(tie, ctx->peer);
+		else if (!tie->self_originated &&
+			 !rift_prefix_is_covered_by_local_aggregate(tie))
 			(void)rift_send_tie_to(tie, ctx->peer);
 		return 0;
 	}
