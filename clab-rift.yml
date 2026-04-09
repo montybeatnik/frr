@@ -30,8 +30,10 @@ topology:
         - NET_RAW
       exec:
         - sysctl -w net.ipv4.ip_forward=1
+        - ip link set lo up
         - ip link set eth1 up
         - ip link set eth2 up
+        - ip addr add 10.10.1.1/24 dev lo
         - ip addr add 10.0.0.1/31 dev eth1
         - ip addr add 10.0.0.9/31 dev eth2
       binds:
@@ -66,8 +68,10 @@ topology:
         - NET_RAW
       exec:
         - sysctl -w net.ipv4.ip_forward=1
+        - ip link set lo up
         - ip link set eth1 up
         - ip link set eth2 up
+        - ip addr add 10.10.2.1/24 dev lo
         - ip addr add 10.0.0.3/31 dev eth1
         - ip addr add 10.0.0.11/31 dev eth2
       binds:
@@ -82,8 +86,10 @@ topology:
         - NET_RAW
       exec:
         - sysctl -w net.ipv4.ip_forward=1
+        - ip link set lo up
         - ip link set eth1 up
         - ip link set eth2 up
+        - ip addr add 10.10.3.1/24 dev lo
         - ip addr add 10.0.0.5/31 dev eth1
         - ip addr add 10.0.0.13/31 dev eth2
       binds:
@@ -98,8 +104,10 @@ topology:
         - NET_RAW
       exec:
         - sysctl -w net.ipv4.ip_forward=1
+        - ip link set lo up
         - ip link set eth1 up
         - ip link set eth2 up
+        - ip addr add 10.10.4.1/24 dev lo
         - ip addr add 10.0.0.7/31 dev eth1
         - ip addr add 10.0.0.15/31 dev eth2
       binds:
