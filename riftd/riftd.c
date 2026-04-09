@@ -157,6 +157,7 @@ static void rift_flood_tie_southbound(const struct rift_tie *tie,
 				      const struct rift_peer *except_peer);
 static void rift_flood_prefix_tie_directional(const struct rift_tie *tie,
 					      const struct rift_peer *source_peer);
+static void rift_replay_prefix_ties_to_peer(struct rift_peer *peer);
 static void rift_routes_recompute(void);
 static void rift_zebra_sync_routes(void);
 static void rift_tie_self_update(void);
@@ -195,6 +196,7 @@ rift_peer_set_lie_state(struct rift_peer *peer, enum rift_lie_state new_state,
 	if (!was_up && peer->is_up) {
 		rift_tie_self_update();
 		rift_local_prefixes_reoriginate();
+		rift_replay_prefix_ties_to_peer(peer);
 	}
 	rift_zebra_sync_routes();
 }
@@ -698,6 +700,43 @@ static void rift_flood_prefix_tie_directional(const struct rift_tie *tie,
 	}
 
 	/* East-west handling is deferred in this scaffolding phase. */
+}
+
+struct rift_prefix_replay_ctx {
+	struct rift_peer *peer;
+};
+
+static int rift_prefix_replay_cb(const struct rift_tie *tie, void *arg)
+{
+	struct rift_prefix_replay_ctx *ctx = arg;
+
+	if (tie->key.type != RIFT_TIE_TYPE_PREFIX || !tie->has_prefix)
+		return 0;
+
+	/* Replay only what the peer should receive by direction. */
+	if (ctx->peer->direction == RIFT_DIR_NORTHBOUND) {
+		if (tie->self_originated)
+			(void)rift_send_tie_to(tie, ctx->peer);
+		return 0;
+	}
+
+	if (ctx->peer->direction == RIFT_DIR_SOUTHBOUND) {
+		if (!tie->self_originated)
+			(void)rift_send_tie_to(tie, ctx->peer);
+		return 0;
+	}
+
+	return 0;
+}
+
+static void rift_replay_prefix_ties_to_peer(struct rift_peer *peer)
+{
+	struct rift_prefix_replay_ctx ctx = {.peer = peer};
+
+	if (rift.sock < 0 || !peer || !peer->is_up)
+		return;
+
+	rift_tie_db_foreach(&rift.tie_db, rift_prefix_replay_cb, &ctx);
 }
 
 static void rift_hello_timer(struct event *thread)
