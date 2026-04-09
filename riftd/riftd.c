@@ -681,8 +681,13 @@ static void rift_flood_prefix_tie_directional(const struct rift_tie *tie,
 	}
 
 	if (source_peer->direction == RIFT_DIR_SOUTHBOUND) {
-		/* Learned from below: propagate northbound. */
+		/* Learned from below at a higher-level node:
+		 * keep northbound propagation and also advertise to other
+		 * southbound neighbors (excluding source) so leaves receive
+		 * reachable prefixes in this scaffolding implementation.
+		 */
 		rift_flood_tie_northbound(tie, source_peer);
+		rift_flood_tie_southbound(tie, source_peer);
 		return;
 	}
 
