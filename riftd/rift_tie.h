@@ -7,6 +7,8 @@
 #include <netinet/in.h>
 #include <time.h>
 
+#include "riftd/rift_logic.h"
+
 struct list;
 struct vty;
 
@@ -38,6 +40,7 @@ struct rift_tie {
 	uint8_t prefixlen;
 	uint32_t metric;
 	bool self_originated;
+	enum rift_neighbor_direction source_direction;
 	time_t updated_at;
 };
 

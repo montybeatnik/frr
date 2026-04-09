@@ -95,6 +95,26 @@ int main(int argc, char **argv)
 		    rift_should_flood_prefix_tie_to_neighbor(
 			    RIFT_DIR_SOUTHBOUND, false),
 		    false);
+	expect_bool("flood-learned-southbound-covered",
+		    rift_should_flood_learned_prefix_southbound(
+			    RIFT_DIR_SOUTHBOUND, true),
+		    false);
+	expect_bool("flood-learned-southbound-uncovered",
+		    rift_should_flood_learned_prefix_southbound(
+			    RIFT_DIR_SOUTHBOUND, false),
+		    true);
+	expect_bool("flood-learned-northbound-covered",
+		    rift_should_flood_learned_prefix_southbound(
+			    RIFT_DIR_NORTHBOUND, true),
+		    false);
+	expect_bool("flood-learned-northbound-uncovered",
+		    rift_should_flood_learned_prefix_southbound(
+			    RIFT_DIR_NORTHBOUND, false),
+		    true);
+	expect_bool("flood-learned-eastwest",
+		    rift_should_flood_learned_prefix_southbound(
+			    RIFT_DIR_EAST_WEST, false),
+		    false);
 	expect_bool("lie-state-streak-0",
 		    rift_lie_state_for_valid_rx(0) == RIFT_LIE_ONE_WAY, true);
 	expect_bool("lie-state-streak-1",

@@ -428,6 +428,7 @@ static void rift_tie_self_update(void)
 		.lifetime = 1800,
 		.level = rift.local_level,
 		.self_originated = true,
+		.source_direction = RIFT_DIR_INVALID,
 		.updated_at = time(NULL),
 	};
 	enum rift_tie_update_action action;
@@ -456,6 +457,7 @@ static void rift_tie_prefix_self_update(const struct rift_local_prefix *lp)
 		.prefixlen = lp->p.prefixlen,
 		.metric = lp->metric,
 		.self_originated = true,
+		.source_direction = RIFT_DIR_INVALID,
 		.updated_at = time(NULL),
 	};
 	enum rift_tie_update_action action;
@@ -499,6 +501,8 @@ static void rift_tie_remote_update(uint32_t node_id, uint8_t level, uint32_t seq
 		.lifetime = (uint32_t)rift.hold_time * 3,
 		.level = level,
 		.self_originated = false,
+		.source_direction = source_peer ? source_peer->direction
+						: RIFT_DIR_INVALID,
 		.updated_at = time(NULL),
 	};
 	enum rift_tie_update_action action;
@@ -693,14 +697,21 @@ static void rift_flood_prefix_tie_directional(const struct rift_tie *tie,
 		 * no local aggregate covers this prefix.
 		 */
 		rift_flood_tie_northbound(tie, source_peer);
-		if (!rift_prefix_is_covered_by_local_aggregate(tie))
+		if (rift_should_flood_learned_prefix_southbound(
+			    source_peer->direction,
+			    rift_prefix_is_covered_by_local_aggregate(tie)))
 			rift_flood_tie_southbound(tie, source_peer);
 		return;
 	}
 
 	if (source_peer->direction == RIFT_DIR_NORTHBOUND) {
-		/* Learned from above: propagate southbound. */
-		rift_flood_tie_southbound(tie, source_peer);
+		/* Learned from above: advertise specifics southbound only as
+		 * positive disaggregation.
+		 */
+		if (rift_should_flood_learned_prefix_southbound(
+			    source_peer->direction,
+			    rift_prefix_is_covered_by_local_aggregate(tie)))
+			rift_flood_tie_southbound(tie, source_peer);
 		return;
 	}
 
@@ -757,6 +768,9 @@ static int rift_prefix_replay_cb(const struct rift_tie *tie, void *arg)
 	if (ctx->peer->direction == RIFT_DIR_NORTHBOUND) {
 		if (tie->self_originated && rift.local_level == rift.leaf_level)
 			(void)rift_send_tie_to(tie, ctx->peer);
+		else if (!tie->self_originated &&
+			 tie->source_direction == RIFT_DIR_SOUTHBOUND)
+			(void)rift_send_tie_to(tie, ctx->peer);
 		return 0;
 	}
 
@@ -764,7 +778,9 @@ static int rift_prefix_replay_cb(const struct rift_tie *tie, void *arg)
 		if (tie->self_originated && rift.local_level > rift.leaf_level)
 			(void)rift_send_tie_to(tie, ctx->peer);
 		else if (!tie->self_originated &&
-			 !rift_prefix_is_covered_by_local_aggregate(tie))
+			 rift_should_flood_learned_prefix_southbound(
+				 tie->source_direction,
+				 rift_prefix_is_covered_by_local_aggregate(tie)))
 			(void)rift_send_tie_to(tie, ctx->peer);
 		return 0;
 	}
@@ -917,6 +933,7 @@ static void rift_rx_read(struct event *thread)
 			tie.prefixlen = 0;
 			tie.metric = 0;
 			tie.self_originated = false;
+			tie.source_direction = peer->direction;
 			tie.updated_at = time(NULL);
 
 			if (tie_type == RIFT_TIE_TYPE_NODE) {
@@ -1144,6 +1161,7 @@ int rift_local_prefix_set(const struct prefix_ipv4 *p, uint32_t metric,
 			.prefixlen = lp->p.prefixlen,
 			.metric = 0,
 			.self_originated = true,
+			.source_direction = RIFT_DIR_INVALID,
 			.updated_at = time(NULL),
 		};
 

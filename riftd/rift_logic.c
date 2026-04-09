@@ -71,6 +71,21 @@ bool rift_should_flood_prefix_tie_to_neighbor(
 	return neighbor_is_up && direction == RIFT_DIR_SOUTHBOUND;
 }
 
+bool rift_should_flood_learned_prefix_southbound(
+	enum rift_neighbor_direction source_direction,
+	bool covered_by_local_aggregate)
+{
+	/* RFC 9692 Section 6.4:
+	 * downward distribution carries aggregates by default; specifics are
+	 * sent as positive disaggregation where needed.
+	 */
+	if (source_direction != RIFT_DIR_NORTHBOUND &&
+	    source_direction != RIFT_DIR_SOUTHBOUND)
+		return false;
+
+	return !covered_by_local_aggregate;
+}
+
 enum rift_lie_state rift_lie_state_for_valid_rx(uint32_t valid_rx_streak)
 {
 	/* RFC 9692 Section 6.2.1 defines an LIE FSM with OneWay and ThreeWay
