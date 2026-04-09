@@ -9,6 +9,7 @@ topology:
         - NET_ADMIN
         - NET_RAW
       exec:
+        - sysctl -w net.ipv4.ip_forward=1
         - ip link set eth1 up
         - ip link set eth2 up
         - ip link set eth3 up
@@ -28,6 +29,7 @@ topology:
         - NET_ADMIN
         - NET_RAW
       exec:
+        - sysctl -w net.ipv4.ip_forward=1
         - ip link set eth1 up
         - ip link set eth2 up
         - ip addr add 10.0.0.1/31 dev eth1
@@ -43,6 +45,7 @@ topology:
         - NET_ADMIN
         - NET_RAW
       exec:
+        - sysctl -w net.ipv4.ip_forward=1
         - ip link set eth1 up
         - ip link set eth2 up
         - ip link set eth3 up
@@ -62,6 +65,7 @@ topology:
         - NET_ADMIN
         - NET_RAW
       exec:
+        - sysctl -w net.ipv4.ip_forward=1
         - ip link set eth1 up
         - ip link set eth2 up
         - ip addr add 10.0.0.3/31 dev eth1
@@ -77,6 +81,7 @@ topology:
         - NET_ADMIN
         - NET_RAW
       exec:
+        - sysctl -w net.ipv4.ip_forward=1
         - ip link set eth1 up
         - ip link set eth2 up
         - ip addr add 10.0.0.5/31 dev eth1
@@ -92,6 +97,7 @@ topology:
         - NET_ADMIN
         - NET_RAW
       exec:
+        - sysctl -w net.ipv4.ip_forward=1
         - ip link set eth1 up
         - ip link set eth2 up
         - ip addr add 10.0.0.7/31 dev eth1
