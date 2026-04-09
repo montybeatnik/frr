@@ -157,6 +157,7 @@ static void rift_flood_tie_southbound(const struct rift_tie *tie,
 				      const struct rift_peer *except_peer);
 static void rift_flood_prefix_tie_directional(const struct rift_tie *tie,
 					      const struct rift_peer *source_peer);
+static void rift_reflood_learned_prefix_ties_southbound(void);
 static void rift_replay_prefix_ties_to_peer(struct rift_peer *peer);
 static bool rift_prefix_is_covered_by_local_aggregate(const struct rift_tie *tie);
 static void rift_routes_recompute(void);
@@ -798,6 +799,32 @@ static void rift_replay_prefix_ties_to_peer(struct rift_peer *peer)
 	rift_tie_db_foreach(&rift.tie_db, rift_prefix_replay_cb, &ctx);
 }
 
+static int rift_reflood_learned_prefix_cb(const struct rift_tie *tie, void *arg)
+{
+	(void)arg;
+
+	if (tie->key.type != RIFT_TIE_TYPE_PREFIX || !tie->has_prefix)
+		return 0;
+	if (tie->self_originated)
+		return 0;
+
+	if (!rift_should_flood_learned_prefix_southbound(
+		    tie->source_direction,
+		    rift_prefix_is_covered_by_local_aggregate(tie)))
+		return 0;
+
+	/* RFC 9692 Section 6.4 policy updates can change whether a learned
+	 * specific must be visible southbound; reflood eligible specifics.
+	 */
+	rift_flood_tie_southbound(tie, NULL);
+	return 0;
+}
+
+static void rift_reflood_learned_prefix_ties_southbound(void)
+{
+	rift_tie_db_foreach(&rift.tie_db, rift_reflood_learned_prefix_cb, NULL);
+}
+
 static void rift_hello_timer(struct event *thread)
 {
 	(void)thread;
@@ -1072,6 +1099,7 @@ void rift_set_local_level(uint8_t level)
 	rift.local_level = level;
 	rift_tie_self_update();
 	rift_local_prefixes_reoriginate();
+	rift_reflood_learned_prefix_ties_southbound();
 }
 
 void rift_set_leaf_level(uint8_t level)
@@ -1139,6 +1167,7 @@ int rift_local_prefix_set(const struct prefix_ipv4 *p, uint32_t metric,
 		lp->metric = metric;
 		lp->seq = ++rift.self_tie_seq;
 		rift_tie_prefix_self_update(lp);
+		rift_reflood_learned_prefix_ties_southbound();
 		return 0;
 	}
 
@@ -1168,6 +1197,7 @@ int rift_local_prefix_set(const struct prefix_ipv4 *p, uint32_t metric,
 		(void)rift_tie_db_remove(&rift.tie_db, &tie.key);
 		rift_routes_recompute();
 		rift_flood_prefix_tie_directional(&tie, NULL);
+		rift_reflood_learned_prefix_ties_southbound();
 	}
 
 	listnode_delete(rift.local_prefixes, lp);
