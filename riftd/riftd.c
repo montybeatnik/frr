@@ -109,11 +109,17 @@ struct rift_fib_route {
 	struct in_addr nexthop;
 };
 
+struct rift_node_name {
+	uint32_t node_id;
+	char name[64];
+};
+
 struct rift_ctx {
 	struct list *peers;
 	struct list *local_prefixes;
 	struct list *routes;
 	struct list *fib_routes;
+	struct list *node_names;
 	struct event *t_read;
 	struct event *t_hello;
 	struct event *t_recompute;
@@ -140,6 +146,7 @@ static struct zclient *rift_zclient;
 
 static struct rift_ctx rift = {
 	.peers = NULL,
+	.node_names = NULL,
 	.t_read = NULL,
 	.t_hello = NULL,
 	.t_recompute = NULL,
@@ -171,6 +178,47 @@ static void rift_routes_recompute(void);
 static void rift_zebra_sync_routes(void);
 static void rift_tie_self_update(void);
 static void rift_local_prefixes_reoriginate(void);
+
+static struct rift_node_name *rift_node_name_lookup(uint32_t node_id)
+{
+	struct listnode *node;
+	struct rift_node_name *entry;
+
+	if (!rift.node_names)
+		return NULL;
+
+	for (ALL_LIST_ELEMENTS_RO(rift.node_names, node, entry)) {
+		if (entry->node_id == node_id)
+			return entry;
+	}
+
+	return NULL;
+}
+
+static const char *rift_role_suffix_for_level(uint8_t level)
+{
+	return (level == rift.leaf_level) ? "_leaf" : "_spine";
+}
+
+static const char *rift_neighbor_name_display(const struct rift_peer *peer,
+					      char *buf, size_t buflen)
+{
+	const struct rift_node_name *entry;
+	const char *suffix;
+
+	if (!peer || !buf || buflen == 0)
+		return "-";
+	if (peer->last_rx_node_id == 0)
+		return "-";
+
+	entry = rift_node_name_lookup(peer->last_rx_node_id);
+	if (!entry)
+		return "-";
+
+	suffix = rift_role_suffix_for_level(peer->last_rx_level);
+	snprintf(buf, buflen, "%s%s", entry->name, suffix);
+	return buf;
+}
 
 static void rift_peer_set_state(struct rift_peer *peer, bool up)
 {
@@ -1112,6 +1160,8 @@ void rift_protocol_init(void)
 {
 	if (!rift.peers)
 		rift.peers = list_new();
+	if (!rift.node_names)
+		rift.node_names = list_new();
 	if (!rift.local_prefixes)
 		rift.local_prefixes = list_new();
 	if (!rift.routes)
@@ -1141,6 +1191,7 @@ void rift_protocol_finish(void)
 	struct rift_local_prefix *lp;
 	struct rift_route *route;
 	struct rift_fib_route *fib;
+	struct rift_node_name *name_entry;
 
 	event_cancel(&rift.t_read);
 	event_cancel(&rift.t_hello);
@@ -1155,6 +1206,11 @@ void rift_protocol_finish(void)
 		for (ALL_LIST_ELEMENTS(rift.peers, node, next, peer))
 			XFREE(MTYPE_TMP, peer);
 		list_delete(&rift.peers);
+	}
+	if (rift.node_names) {
+		for (ALL_LIST_ELEMENTS(rift.node_names, node, next, name_entry))
+			XFREE(MTYPE_TMP, name_entry);
+		list_delete(&rift.node_names);
 	}
 	if (rift.local_prefixes) {
 		for (ALL_LIST_ELEMENTS(rift.local_prefixes, node, next, lp))
@@ -1310,6 +1366,36 @@ int rift_local_prefix_set(const struct prefix_ipv4 *p, uint32_t metric,
 	return 0;
 }
 
+int rift_node_name_set(uint32_t node_id, const char *name, bool present)
+{
+	struct rift_node_name *entry;
+
+	if (!rift.node_names)
+		rift.node_names = list_new();
+
+	entry = rift_node_name_lookup(node_id);
+
+	if (!present) {
+		if (!entry)
+			return 0;
+		listnode_delete(rift.node_names, entry);
+		XFREE(MTYPE_TMP, entry);
+		return 0;
+	}
+
+	if (!name || !*name)
+		return -1;
+
+	if (!entry) {
+		entry = XCALLOC(MTYPE_TMP, sizeof(*entry));
+		entry->node_id = node_id;
+		listnode_add(rift.node_names, entry);
+	}
+
+	strlcpy(entry->name, name, sizeof(entry->name));
+	return 0;
+}
+
 void rift_show_status(struct vty *vty)
 {
 	size_t peers = rift.peers ? listcount(rift.peers) : 0;
@@ -1368,6 +1454,7 @@ void rift_show_config(struct vty *vty)
 	struct listnode *node;
 	struct rift_peer *peer;
 	struct rift_local_prefix *lp;
+	struct rift_node_name *name_entry;
 	char pbuf[INET_ADDRSTRLEN];
 
 	vty_out(vty, "!\n");
@@ -1386,6 +1473,11 @@ void rift_show_config(struct vty *vty)
 			vty_out(vty, "rift peer %s\n", pbuf);
 		}
 	}
+	if (rift.node_names) {
+		for (ALL_LIST_ELEMENTS_RO(rift.node_names, node, name_entry))
+			vty_out(vty, "rift node-name %" PRIu32 " %s\n",
+				name_entry->node_id, name_entry->name);
+	}
 
 	if (rift.local_prefixes) {
 		for (ALL_LIST_ELEMENTS_RO(rift.local_prefixes, node, lp)) {
@@ -1402,6 +1494,7 @@ void rift_show_neighbors(struct vty *vty)
 	struct rift_peer *peer;
 	time_t now = time(NULL);
 	char addr[INET_ADDRSTRLEN];
+	char node_name[96];
 	const char *dir;
 
 	if (!rift.peers || listcount(rift.peers) == 0) {
@@ -1409,8 +1502,8 @@ void rift_show_neighbors(struct vty *vty)
 		return;
 	}
 
-	vty_out(vty, "%-16s %-10s %-8s %-8s %-8s %-10s %-10s %-10s\n",
-		"Peer", "LIEState", "Adj", "Tx", "Rx", "NodeID", "Level",
+	vty_out(vty, "%-16s %-10s %-8s %-8s %-8s %-18s %-10s %-10s\n",
+		"Peer", "LIEState", "Adj", "Tx", "Rx", "Node", "Level",
 		"Direction");
 	for (ALL_LIST_ELEMENTS_RO(rift.peers, node, peer)) {
 		inet_ntop(AF_INET, &peer->addr, addr, sizeof(addr));
@@ -1430,11 +1523,12 @@ void rift_show_neighbors(struct vty *vty)
 		}
 
 		vty_out(vty,
-			"%-16s %-10s %-8s %-8" PRIu32 " %-8" PRIu32 " %-10" PRIu32
-			" %-10u %-10s",
+			"%-16s %-10s %-8s %-8" PRIu32 " %-8" PRIu32
+			" %-18s %-10u %-10s",
 			addr, rift_lie_state_name(peer->lie_state),
 			peer->is_up ? "Up" : "Down", peer->tx_count, peer->rx_count,
-			peer->last_rx_node_id, peer->last_rx_level, dir);
+			rift_neighbor_name_display(peer, node_name, sizeof(node_name)),
+			peer->last_rx_level, dir);
 
 		if (peer->is_up)
 			vty_out(vty, " last-heard=%lds ago\n",
@@ -1450,6 +1544,7 @@ void rift_show_neighbors_detail(struct vty *vty)
 	struct rift_peer *peer;
 	time_t now = time(NULL);
 	char addr[INET_ADDRSTRLEN];
+	char node_name[96];
 
 	if (!rift.peers || listcount(rift.peers) == 0) {
 		vty_out(vty, "No RIFT peers configured.\n");
@@ -1482,6 +1577,9 @@ void rift_show_neighbors_detail(struct vty *vty)
 			peer->state_changes);
 		vty_out(vty, "  remote-node-id: %" PRIu32 "\n",
 			peer->last_rx_node_id);
+		vty_out(vty, "  remote-node-name: %s\n",
+			rift_neighbor_name_display(peer, node_name,
+						 sizeof(node_name)));
 		vty_out(vty, "  remote-level: %u\n", peer->last_rx_level);
 		vty_out(vty, "  last-rx-seq: %" PRIu32 "\n", peer->last_rx_seq);
 		if (peer->last_rx > 0)

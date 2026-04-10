@@ -146,6 +146,29 @@ DEFPY(rift_withdraw_on_peer_down, rift_withdraw_on_peer_down_cmd,
 	return CMD_SUCCESS;
 }
 
+DEFPY(rift_node_name, rift_node_name_cmd,
+      "rift node-name (1-4294967295)$node_id WORD$name",
+      "RIFT global configuration\n"
+      "Configure display name for a remote node-id\n"
+      "Remote node-id\n"
+      "Node hostname label\n")
+{
+	if (rift_node_name_set(node_id, name, true) < 0)
+		return CMD_WARNING_CONFIG_FAILED;
+	return CMD_SUCCESS;
+}
+
+DEFPY(no_rift_node_name, no_rift_node_name_cmd,
+      "no rift node-name (1-4294967295)$node_id",
+      NO_STR
+      "RIFT global configuration\n"
+      "Remove display name mapping for a remote node-id\n"
+      "Remote node-id\n")
+{
+	(void)rift_node_name_set(node_id, NULL, false);
+	return CMD_SUCCESS;
+}
+
 DEFPY(rift_peer, rift_peer_cmd, "[no] rift peer A.B.C.D$peer",
       NO_STR
       "RIFT global configuration\n"
@@ -203,6 +226,8 @@ void rift_vty_init(void)
 	install_element(CONFIG_NODE, &rift_hold_time_cmd);
 	install_element(CONFIG_NODE, &rift_recompute_delay_cmd);
 	install_element(CONFIG_NODE, &rift_withdraw_on_peer_down_cmd);
+	install_element(CONFIG_NODE, &rift_node_name_cmd);
+	install_element(CONFIG_NODE, &no_rift_node_name_cmd);
 	install_element(CONFIG_NODE, &rift_peer_cmd);
 	install_element(CONFIG_NODE, &rift_prefix_cmd);
 }

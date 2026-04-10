@@ -23,6 +23,7 @@ void rift_set_withdraw_on_peer_down(bool enabled);
 int rift_peer_set(struct in_addr addr, bool present);
 int rift_local_prefix_set(const struct prefix_ipv4 *p, uint32_t metric,
 			  bool present);
+int rift_node_name_set(uint32_t node_id, const char *name, bool present);
 
 void rift_show_status(struct vty *vty);
 void rift_show_neighbors(struct vty *vty);
