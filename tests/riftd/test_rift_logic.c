@@ -115,6 +115,18 @@ int main(int argc, char **argv)
 		    rift_should_flood_learned_prefix_southbound(
 			    RIFT_DIR_EAST_WEST, false),
 		    false);
+	expect_bool("route-plane-leaf",
+		    rift_preferred_route_plane(0, 0, true) ==
+			    RIFT_DIR_NORTHBOUND,
+		    true);
+	expect_bool("route-plane-nonleaf-has-southbound",
+		    rift_preferred_route_plane(1, 0, true) ==
+			    RIFT_DIR_SOUTHBOUND,
+		    true);
+	expect_bool("route-plane-nonleaf-fallback-northbound",
+		    rift_preferred_route_plane(2, 0, false) ==
+			    RIFT_DIR_NORTHBOUND,
+		    true);
 	expect_bool("lie-state-streak-0",
 		    rift_lie_state_for_valid_rx(0) == RIFT_LIE_ONE_WAY, true);
 	expect_bool("lie-state-streak-1",

@@ -100,6 +100,7 @@ struct rift_route {
 	struct prefix_ipv4 p;
 	uint32_t metric;
 	uint32_t originator;
+	enum rift_neighbor_direction source_direction;
 	bool self_originated;
 	time_t updated_at;
 };
@@ -431,10 +432,13 @@ static void rift_zebra_sync_routes(void)
 		struct listnode *rnode;
 		struct rift_route *candidate;
 		struct in_addr nexthop = {};
+		enum rift_neighbor_direction preferred_plane;
 		uint32_t best_metric = UINT32_MAX;
 		uint16_t nh_count = 0;
 		uint16_t i;
 		bool has_best = false;
+		bool has_southbound = false;
+		bool has_preferred = false;
 
 		if (route->self_originated || rift_fib_lookup_prefix(&route->p))
 			continue;
@@ -444,18 +448,56 @@ static void rift_zebra_sync_routes(void)
 				continue;
 			if (!rift_prefix_equal(&candidate->p, &route->p))
 				continue;
+			if (candidate->source_direction == RIFT_DIR_SOUTHBOUND)
+				has_southbound = true;
 			if (!rift_pick_route_nexthop(candidate->originator, &nexthop))
 				continue;
-			if (candidate->metric < best_metric)
-				best_metric = candidate->metric;
 			has_best = true;
 		}
 		if (!has_best)
 			continue;
+		preferred_plane = rift_preferred_route_plane(
+			rift.local_level, rift.leaf_level, has_southbound);
+
+		for (ALL_LIST_ELEMENTS_RO(rift.routes, rnode, candidate)) {
+			if (candidate->self_originated)
+				continue;
+			if (!rift_prefix_equal(&candidate->p, &route->p))
+				continue;
+			if (candidate->source_direction != preferred_plane)
+				continue;
+			if (!rift_pick_route_nexthop(candidate->originator, &nexthop))
+				continue;
+			if (candidate->metric < best_metric)
+				best_metric = candidate->metric;
+			has_preferred = true;
+		}
 
 		new_fib = XCALLOC(MTYPE_TMP, sizeof(*new_fib));
 		new_fib->p = route->p;
 		new_fib->metric = best_metric;
+
+		/* Plane fallback:
+		 * if no candidate exists in the preferred plane, use any
+		 * reachable candidate with the best metric.
+		 */
+		if (!has_preferred) {
+			for (ALL_LIST_ELEMENTS_RO(rift.routes, rnode, candidate)) {
+				bool duplicate = false;
+
+				if (candidate->self_originated)
+					continue;
+				if (!rift_prefix_equal(&candidate->p, &route->p))
+					continue;
+				if (!rift_pick_route_nexthop(candidate->originator, &nexthop))
+					continue;
+				if (candidate->metric < best_metric)
+					best_metric = candidate->metric;
+			}
+
+			new_fib->metric = best_metric;
+		}
+
 		for (ALL_LIST_ELEMENTS_RO(rift.routes, rnode, candidate)) {
 			bool duplicate = false;
 
@@ -463,9 +505,11 @@ static void rift_zebra_sync_routes(void)
 				continue;
 			if (!rift_prefix_equal(&candidate->p, &route->p))
 				continue;
+			if (has_preferred &&
+			    candidate->source_direction != preferred_plane)
+				continue;
 			if (!rift_pick_route_nexthop(candidate->originator, &nexthop))
 				continue;
-
 			for (i = 0; i < nh_count; i++) {
 				if (new_fib->nexthops[i].s_addr == nexthop.s_addr) {
 					duplicate = true;
@@ -513,6 +557,7 @@ static int rift_route_recompute_cb(const struct rift_tie *tie, void *arg)
 			continue;
 
 		route->metric = tie->metric;
+		route->source_direction = tie->source_direction;
 		route->self_originated = tie->self_originated;
 		route->updated_at = tie->updated_at;
 		return 0;
@@ -522,6 +567,7 @@ static int rift_route_recompute_cb(const struct rift_tie *tie, void *arg)
 	route->p = incoming;
 	route->metric = tie->metric;
 	route->originator = tie->key.originator;
+	route->source_direction = tie->source_direction;
 	route->self_originated = tie->self_originated;
 	route->updated_at = tie->updated_at;
 	listnode_add(routes, route);
@@ -1630,20 +1676,36 @@ void rift_show_routes(struct vty *vty)
 	struct rift_route *route;
 	time_t now = time(NULL);
 	char prefixbuf[INET_ADDRSTRLEN];
+	const char *dir;
 
 	vty_out(vty, "RIFT routes (prefix TIE view)\n");
 	vty_out(vty, "  entries: %zu\n", rift.routes ? listcount(rift.routes) : 0);
-	vty_out(vty, "%-18s %-8s %-10s %-8s\n", "Prefix", "Metric", "Originator",
-		"Age");
+	vty_out(vty, "%-18s %-8s %-10s %-10s %-8s\n", "Prefix", "Metric",
+		"Originator", "Dir", "Age");
 
 	if (!rift.routes)
 		return;
 
 	for (ALL_LIST_ELEMENTS_RO(rift.routes, node, route)) {
+		switch (route->source_direction) {
+		case RIFT_DIR_NORTHBOUND:
+			dir = "North";
+			break;
+		case RIFT_DIR_SOUTHBOUND:
+			dir = "South";
+			break;
+		case RIFT_DIR_EAST_WEST:
+			dir = "EastWest";
+			break;
+		default:
+			dir = "-";
+			break;
+		}
 		inet_ntop(AF_INET, &route->p.prefix, prefixbuf, sizeof(prefixbuf));
-		vty_out(vty, "%-18s/%-2u %-8" PRIu32 " %-10" PRIu32 " %-8ld%s\n",
+		vty_out(vty,
+			"%-18s/%-2u %-8" PRIu32 " %-10" PRIu32 " %-10s %-8ld%s\n",
 			prefixbuf, route->p.prefixlen, route->metric,
-			route->originator, (long)(now - route->updated_at),
+			route->originator, dir, (long)(now - route->updated_at),
 			route->self_originated ? " self" : "");
 	}
 }

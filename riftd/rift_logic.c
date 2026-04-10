@@ -86,6 +86,21 @@ bool rift_should_flood_learned_prefix_southbound(
 	return !covered_by_local_aggregate;
 }
 
+enum rift_neighbor_direction rift_preferred_route_plane(uint8_t local_level,
+							uint8_t leaf_level,
+							bool has_southbound)
+{
+	/* RFC 9692 route-plane intent (high-level):
+	 * - leaves route via northbound parents,
+	 * - non-leaf nodes prefer southbound child reachability where present,
+	 *   and can fall back northbound when needed.
+	 */
+	if (local_level == leaf_level)
+		return RIFT_DIR_NORTHBOUND;
+
+	return has_southbound ? RIFT_DIR_SOUTHBOUND : RIFT_DIR_NORTHBOUND;
+}
+
 enum rift_lie_state rift_lie_state_for_valid_rx(uint32_t valid_rx_streak)
 {
 	/* RFC 9692 Section 6.2.1 defines an LIE FSM with OneWay and ThreeWay

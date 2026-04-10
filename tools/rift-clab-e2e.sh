@@ -123,6 +123,14 @@ has_route_in_rift_table() {
   vty "$node" "show rift routes" | grep -q "$prefix"
 }
 
+route_dir_for_prefix() {
+  local node="$1"
+  local prefix="$2"
+  vty "$node" "show rift routes" | awk -v pfx="$prefix" '
+    $1 ~ pfx {print $4; exit}
+  '
+}
+
 show_snapshot() {
   local node="$1"
   info "--- ${node} status ---"
@@ -170,6 +178,8 @@ main() {
   for s in "${SPINES[@]}"; do
     for pfx in "${LEAF_PREFIX[r2]}" "${LEAF_PREFIX[r4]}" "${LEAF_PREFIX[r5]}" "${LEAF_PREFIX[r6]}"; do
       has_route_in_rift_table "$s" "$pfx" || fail "$s: missing learned leaf prefix in RIFT table ($pfx)"
+      dir="$(route_dir_for_prefix "$s" "$pfx")"
+      [[ "$dir" == "South" ]] || fail "$s: expected southbound route dir for $pfx, got '$dir'"
     done
     pass "$s: has all learned leaf specifics in RIFT table"
   done

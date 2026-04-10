@@ -40,6 +40,9 @@ bool rift_should_flood_prefix_tie_to_neighbor(
 bool rift_should_flood_learned_prefix_southbound(
 	enum rift_neighbor_direction source_direction,
 	bool covered_by_local_aggregate);
+enum rift_neighbor_direction rift_preferred_route_plane(uint8_t local_level,
+							uint8_t leaf_level,
+							bool has_southbound);
 enum rift_lie_state rift_lie_state_for_valid_rx(uint32_t valid_rx_streak);
 const char *rift_lie_state_name(enum rift_lie_state state);
 const char *rift_lie_reason_name(enum rift_lie_transition_reason reason);
