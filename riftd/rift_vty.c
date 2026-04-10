@@ -146,6 +146,26 @@ DEFPY(rift_withdraw_on_peer_down, rift_withdraw_on_peer_down_cmd,
 	return CMD_SUCCESS;
 }
 
+DEFPY(rift_ztp, rift_ztp_cmd, "[no] rift ztp",
+      NO_STR
+      "RIFT global configuration\n"
+      "Enable zero-touch peer discovery from received LIE hellos\n")
+{
+	rift_set_ztp_enabled(!no);
+	return CMD_SUCCESS;
+}
+
+DEFPY(rift_ztp_max_dynamic_peers, rift_ztp_max_dynamic_peers_cmd,
+      "rift ztp max-dynamic-peers (1-1024)$max_peers",
+      "RIFT global configuration\n"
+      "Zero-touch provisioning settings\n"
+      "Limit auto-discovered peers\n"
+      "Maximum dynamic peers\n")
+{
+	rift_set_ztp_max_dynamic_peers(max_peers);
+	return CMD_SUCCESS;
+}
+
 DEFPY(rift_node_name, rift_node_name_cmd,
       "rift node-name (1-4294967295)$node_id WORD$name",
       "RIFT global configuration\n"
@@ -226,6 +246,8 @@ void rift_vty_init(void)
 	install_element(CONFIG_NODE, &rift_hold_time_cmd);
 	install_element(CONFIG_NODE, &rift_recompute_delay_cmd);
 	install_element(CONFIG_NODE, &rift_withdraw_on_peer_down_cmd);
+	install_element(CONFIG_NODE, &rift_ztp_cmd);
+	install_element(CONFIG_NODE, &rift_ztp_max_dynamic_peers_cmd);
 	install_element(CONFIG_NODE, &rift_node_name_cmd);
 	install_element(CONFIG_NODE, &no_rift_node_name_cmd);
 	install_element(CONFIG_NODE, &rift_peer_cmd);

@@ -19,6 +19,8 @@ void rift_set_hello_interval(uint16_t interval);
 void rift_set_hold_time(uint16_t hold_time);
 void rift_set_recompute_delay(uint32_t delay_ms);
 void rift_set_withdraw_on_peer_down(bool enabled);
+void rift_set_ztp_enabled(bool enabled);
+void rift_set_ztp_max_dynamic_peers(uint16_t max_peers);
 
 int rift_peer_set(struct in_addr addr, bool present);
 int rift_local_prefix_set(const struct prefix_ipv4 *p, uint32_t metric,

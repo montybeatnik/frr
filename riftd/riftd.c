@@ -86,6 +86,7 @@ struct rift_peer {
 	time_t lie_state_since;
 	uint32_t lie_state_changes;
 	uint32_t state_changes;
+	bool dynamic;
 	bool is_up;
 };
 
@@ -132,6 +133,8 @@ struct rift_ctx {
 	uint16_t hold_time;
 	uint32_t recompute_delay_ms;
 	bool withdraw_on_peer_down;
+	bool ztp_enabled;
+	uint16_t ztp_max_dynamic_peers;
 	uint32_t tx_seq;
 	uint32_t self_tie_seq;
 	struct rift_tie_db tie_db;
@@ -159,6 +162,8 @@ static struct rift_ctx rift = {
 	.hold_time = 3,
 	.recompute_delay_ms = 0,
 	.withdraw_on_peer_down = true,
+	.ztp_enabled = false,
+	.ztp_max_dynamic_peers = 64,
 	.tx_seq = 0,
 	.self_tie_seq = 0,
 };
@@ -631,6 +636,77 @@ static struct rift_peer *rift_peer_lookup(struct in_addr addr)
 	return NULL;
 }
 
+static size_t rift_dynamic_peer_count(void)
+{
+	struct listnode *node;
+	struct rift_peer *peer;
+	size_t count = 0;
+
+	if (!rift.peers)
+		return 0;
+
+	for (ALL_LIST_ELEMENTS_RO(rift.peers, node, peer)) {
+		if (peer->dynamic)
+			count++;
+	}
+
+	return count;
+}
+
+static size_t rift_configured_peer_count(void)
+{
+	struct listnode *node;
+	struct rift_peer *peer;
+	size_t count = 0;
+
+	if (!rift.peers)
+		return 0;
+
+	for (ALL_LIST_ELEMENTS_RO(rift.peers, node, peer)) {
+		if (!peer->dynamic)
+			count++;
+	}
+
+	return count;
+}
+
+static struct rift_peer *rift_peer_add(struct in_addr addr, bool dynamic)
+{
+	struct rift_peer *peer;
+
+	if (!rift.peers)
+		rift.peers = list_new();
+
+	peer = XCALLOC(MTYPE_TMP, sizeof(*peer));
+	peer->addr = addr;
+	peer->direction = RIFT_DIR_INVALID;
+	peer->lie_state = RIFT_LIE_ONE_WAY;
+	peer->last_lie_reason = RIFT_LIE_REASON_NONE;
+	peer->lie_state_since = time(NULL);
+	peer->dynamic = dynamic;
+	listnode_add(rift.peers, peer);
+	return peer;
+}
+
+static struct rift_peer *rift_peer_lookup_or_add_dynamic(struct in_addr addr)
+{
+	struct rift_peer *peer;
+
+	peer = rift_peer_lookup(addr);
+	if (peer)
+		return peer;
+	if (!rift.ztp_enabled)
+		return NULL;
+	if (rift_dynamic_peer_count() >= rift.ztp_max_dynamic_peers)
+		return NULL;
+
+	/* ZTP scaffolding:
+	 * discover peers from incoming LIE hellos so explicit peer CLI is not
+	 * required for adjacency bring-up in controlled lab environments.
+	 */
+	return rift_peer_add(addr, true);
+}
+
 static int rift_socket_open(void)
 {
 	struct sockaddr_in sin = {};
@@ -1034,10 +1110,6 @@ static void rift_rx_read(struct event *thread)
 		memcpy(&magic, buf, sizeof(magic));
 		magic = ntohl(magic);
 
-		peer = rift_peer_lookup(src.sin_addr);
-		if (!peer)
-			continue;
-
 		if (magic == RIFT_HELLO_MAGIC) {
 			struct rift_hello_wire pkt;
 			uint32_t rx_seq;
@@ -1047,6 +1119,9 @@ static void rift_rx_read(struct event *thread)
 
 			memcpy(&pkt, buf, sizeof(pkt));
 			if (pkt.version != RIFT_HELLO_VERSION)
+				continue;
+			peer = rift_peer_lookup_or_add_dynamic(src.sin_addr);
+			if (!peer)
 				continue;
 
 			rx_seq = ntohl(pkt.tx_seq);
@@ -1094,6 +1169,9 @@ static void rift_rx_read(struct event *thread)
 			uint8_t tie_type;
 
 			if ((size_t)nread < sizeof(pkt))
+				continue;
+			peer = rift_peer_lookup(src.sin_addr);
+			if (!peer)
 				continue;
 
 			memcpy(&pkt, buf, sizeof(pkt));
@@ -1291,22 +1369,48 @@ void rift_set_withdraw_on_peer_down(bool enabled)
 	rift.withdraw_on_peer_down = enabled;
 }
 
+void rift_set_ztp_enabled(bool enabled)
+{
+	struct listnode *node;
+	struct listnode *next;
+	struct rift_peer *peer;
+
+	if (rift.ztp_enabled == enabled)
+		return;
+	rift.ztp_enabled = enabled;
+	if (enabled || !rift.peers)
+		return;
+
+	/* ZTP disabled: remove auto-discovered peers to return to explicit
+	 * configuration-only operation.
+	 */
+	for (ALL_LIST_ELEMENTS(rift.peers, node, next, peer)) {
+		if (!peer->dynamic)
+			continue;
+		if (peer->is_up && rift.withdraw_on_peer_down)
+			rift_purge_peer_learned_ties(peer);
+		list_delete_node(rift.peers, node);
+		XFREE(MTYPE_TMP, peer);
+	}
+	rift_zebra_sync_routes();
+}
+
+void rift_set_ztp_max_dynamic_peers(uint16_t max_peers)
+{
+	rift.ztp_max_dynamic_peers = max_peers;
+}
+
 int rift_peer_set(struct in_addr addr, bool present)
 {
 	struct rift_peer *peer;
 
 	peer = rift_peer_lookup(addr);
 	if (present) {
-		if (peer)
+		if (peer) {
+			peer->dynamic = false;
 			return 0;
-
-		peer = XCALLOC(MTYPE_TMP, sizeof(*peer));
-		peer->addr = addr;
-		peer->direction = RIFT_DIR_INVALID;
-		peer->lie_state = RIFT_LIE_ONE_WAY;
-		peer->last_lie_reason = RIFT_LIE_REASON_NONE;
-		peer->lie_state_since = time(NULL);
-		listnode_add(rift.peers, peer);
+		}
+		peer = rift_peer_add(addr, false);
 		rift_zebra_sync_routes();
 		return 0;
 	}
@@ -1415,7 +1519,8 @@ int rift_node_name_set(uint32_t node_id, const char *name, bool present)
 
 void rift_show_status(struct vty *vty)
 {
-	size_t peers = rift.peers ? listcount(rift.peers) : 0;
+	size_t peers = rift_configured_peer_count();
+	size_t dyn_peers = rift_dynamic_peer_count();
 	size_t local_prefixes = rift.local_prefixes ? listcount(rift.local_prefixes) : 0;
 	size_t routes = rift.routes ? listcount(rift.routes) : 0;
 
@@ -1429,6 +1534,10 @@ void rift_show_status(struct vty *vty)
 		rift.recompute_delay_ms);
 	vty_out(vty, "  withdraw-on-peer-down: %s\n",
 		rift.withdraw_on_peer_down ? "enabled" : "disabled");
+	vty_out(vty, "  ztp: %s\n", rift.ztp_enabled ? "enabled" : "disabled");
+	vty_out(vty, "  ztp-max-dynamic-peers: %u\n",
+		rift.ztp_max_dynamic_peers);
+	vty_out(vty, "  ztp-dynamic-peers: %zu\n", dyn_peers);
 	vty_out(vty, "  lie-udp-port: %u\n", RIFT_LIE_UDP_PORT);
 	vty_out(vty, "  udp-socket: %s\n", rift.sock >= 0 ? "up" : "down");
 	vty_out(vty, "  zebra-client: %s\n",
@@ -1483,9 +1592,15 @@ void rift_show_config(struct vty *vty)
 	vty_out(vty, "rift recompute-delay %u\n", rift.recompute_delay_ms);
 	if (!rift.withdraw_on_peer_down)
 		vty_out(vty, "no rift withdraw-on-peer-down\n");
+	if (rift.ztp_enabled)
+		vty_out(vty, "rift ztp\n");
+	vty_out(vty, "rift ztp max-dynamic-peers %u\n",
+		rift.ztp_max_dynamic_peers);
 
 	if (rift.peers) {
 		for (ALL_LIST_ELEMENTS_RO(rift.peers, node, peer)) {
+			if (peer->dynamic)
+				continue;
 			inet_ntop(AF_INET, &peer->addr, pbuf, sizeof(pbuf));
 			vty_out(vty, "rift peer %s\n", pbuf);
 		}
@@ -1519,9 +1634,9 @@ void rift_show_neighbors(struct vty *vty)
 		return;
 	}
 
-	vty_out(vty, "%-16s %-10s %-8s %-8s %-8s %-18s %-10s %-10s\n",
+	vty_out(vty, "%-16s %-10s %-8s %-8s %-8s %-18s %-10s %-10s %-8s\n",
 		"Peer", "LIEState", "Adj", "Tx", "Rx", "Node", "Level",
-		"Direction");
+		"Direction", "Source");
 	for (ALL_LIST_ELEMENTS_RO(rift.peers, node, peer)) {
 		inet_ntop(AF_INET, &peer->addr, addr, sizeof(addr));
 		switch (peer->direction) {
@@ -1541,11 +1656,12 @@ void rift_show_neighbors(struct vty *vty)
 
 		vty_out(vty,
 			"%-16s %-10s %-8s %-8" PRIu32 " %-8" PRIu32
-			" %-18s %-10u %-10s",
+			" %-18s %-10u %-10s %-8s",
 			addr, rift_lie_state_name(peer->lie_state),
 			peer->is_up ? "Up" : "Down", peer->tx_count, peer->rx_count,
 			rift_neighbor_name_display(peer, node_name, sizeof(node_name)),
-			peer->last_rx_level, dir);
+			peer->last_rx_level, dir,
+			peer->dynamic ? "dynamic" : "config");
 
 		if (peer->is_up)
 			vty_out(vty, " last-heard=%lds ago\n",
@@ -1572,6 +1688,8 @@ void rift_show_neighbors_detail(struct vty *vty)
 		inet_ntop(AF_INET, &peer->addr, addr, sizeof(addr));
 		vty_out(vty, "Peer %s\n", addr);
 		vty_out(vty, "  state: %s\n", peer->is_up ? "Up" : "Down");
+		vty_out(vty, "  source: %s\n",
+			peer->dynamic ? "dynamic-ztp" : "configured");
 		vty_out(vty, "  lie-state: %s\n",
 			rift_lie_state_name(peer->lie_state));
 		vty_out(vty, "  lie-state-reason: %s\n",
