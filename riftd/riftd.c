@@ -106,8 +106,9 @@ struct rift_route {
 
 struct rift_fib_route {
 	struct prefix_ipv4 p;
-	uint32_t originator;
-	struct in_addr nexthop;
+	uint32_t metric;
+	uint16_t nexthop_num;
+	struct in_addr nexthops[MULTIPATH_NUM];
 };
 
 struct rift_node_name {
@@ -338,6 +339,27 @@ static bool rift_pick_route_nexthop(uint32_t originator, struct in_addr *nexthop
 	return false;
 }
 
+static bool rift_prefix_equal(const struct prefix_ipv4 *a, const struct prefix_ipv4 *b)
+{
+	return a->prefixlen == b->prefixlen && a->prefix.s_addr == b->prefix.s_addr;
+}
+
+static struct rift_fib_route *rift_fib_lookup_prefix(const struct prefix_ipv4 *p)
+{
+	struct listnode *node;
+	struct rift_fib_route *fib;
+
+	if (!rift.fib_routes)
+		return NULL;
+
+	for (ALL_LIST_ELEMENTS_RO(rift.fib_routes, node, fib)) {
+		if (rift_prefix_equal(&fib->p, p))
+			return fib;
+	}
+
+	return NULL;
+}
+
 static void rift_fib_routes_clear(void)
 {
 	struct listnode *node;
@@ -354,12 +376,15 @@ static void rift_fib_routes_clear(void)
 }
 
 static void rift_zebra_send_route(const struct prefix_ipv4 *p, uint32_t metric,
-				  const struct in_addr *nexthop, uint8_t cmd)
+				  const struct in_addr *nexthops,
+				  uint16_t nexthop_num, uint8_t cmd)
 {
 	struct zapi_route api = {};
-	struct zapi_nexthop *api_nh;
+	uint16_t i;
 
 	if (!rift_zclient)
+		return;
+	if (nexthop_num == 0 || nexthop_num > MULTIPATH_NUM)
 		return;
 
 	zapi_route_init(&api);
@@ -374,12 +399,15 @@ static void rift_zebra_send_route(const struct prefix_ipv4 *p, uint32_t metric,
 	SET_FLAG(api.message, ZAPI_MESSAGE_METRIC);
 	api.distance = 115;
 	api.metric = metric;
-	api.nexthop_num = 1;
-	api_nh = &api.nexthops[0];
-	zapi_nexthop_init(api_nh);
-	api_nh->vrf_id = VRF_DEFAULT;
-	api_nh->type = NEXTHOP_TYPE_IPV4;
-	api_nh->gate.ipv4 = *nexthop;
+	api.nexthop_num = nexthop_num;
+	for (i = 0; i < nexthop_num; i++) {
+		struct zapi_nexthop *api_nh = &api.nexthops[i];
+
+		zapi_nexthop_init(api_nh);
+		api_nh->vrf_id = VRF_DEFAULT;
+		api_nh->type = NEXTHOP_TYPE_IPV4;
+		api_nh->gate.ipv4 = nexthops[i];
+	}
 
 	(void)zclient_route_send(cmd, rift_zclient, &api);
 }
@@ -389,29 +417,74 @@ static void rift_zebra_sync_routes(void)
 	struct listnode *node;
 	struct rift_fib_route *fib;
 	struct rift_route *route;
-	struct in_addr nexthop = {};
 
 	if (!rift_zclient || !rift.fib_routes || !rift.routes)
 		return;
 
 	for (ALL_LIST_ELEMENTS_RO(rift.fib_routes, node, fib))
-		rift_zebra_send_route(&fib->p, 0, &fib->nexthop, ZEBRA_ROUTE_DELETE);
+		rift_zebra_send_route(&fib->p, 0, fib->nexthops, fib->nexthop_num,
+				      ZEBRA_ROUTE_DELETE);
 	rift_fib_routes_clear();
 
 	for (ALL_LIST_ELEMENTS_RO(rift.routes, node, route)) {
 		struct rift_fib_route *new_fib;
+		struct listnode *rnode;
+		struct rift_route *candidate;
+		struct in_addr nexthop = {};
+		uint32_t best_metric = UINT32_MAX;
+		uint16_t nh_count = 0;
+		uint16_t i;
+		bool has_best = false;
 
-		if (route->self_originated)
-			continue;
-		if (!rift_pick_route_nexthop(route->originator, &nexthop))
+		if (route->self_originated || rift_fib_lookup_prefix(&route->p))
 			continue;
 
-		rift_zebra_send_route(&route->p, route->metric, &nexthop,
-				      ZEBRA_ROUTE_ADD);
+		for (ALL_LIST_ELEMENTS_RO(rift.routes, rnode, candidate)) {
+			if (candidate->self_originated)
+				continue;
+			if (!rift_prefix_equal(&candidate->p, &route->p))
+				continue;
+			if (!rift_pick_route_nexthop(candidate->originator, &nexthop))
+				continue;
+			if (candidate->metric < best_metric)
+				best_metric = candidate->metric;
+			has_best = true;
+		}
+		if (!has_best)
+			continue;
+
 		new_fib = XCALLOC(MTYPE_TMP, sizeof(*new_fib));
 		new_fib->p = route->p;
-		new_fib->originator = route->originator;
-		new_fib->nexthop = nexthop;
+		new_fib->metric = best_metric;
+		for (ALL_LIST_ELEMENTS_RO(rift.routes, rnode, candidate)) {
+			bool duplicate = false;
+
+			if (candidate->self_originated || candidate->metric != best_metric)
+				continue;
+			if (!rift_prefix_equal(&candidate->p, &route->p))
+				continue;
+			if (!rift_pick_route_nexthop(candidate->originator, &nexthop))
+				continue;
+
+			for (i = 0; i < nh_count; i++) {
+				if (new_fib->nexthops[i].s_addr == nexthop.s_addr) {
+					duplicate = true;
+					break;
+				}
+			}
+			if (duplicate)
+				continue;
+			if (nh_count >= MULTIPATH_NUM)
+				break;
+			new_fib->nexthops[nh_count++] = nexthop;
+		}
+		if (nh_count == 0) {
+			XFREE(MTYPE_TMP, new_fib);
+			continue;
+		}
+		new_fib->nexthop_num = nh_count;
+		rift_zebra_send_route(&new_fib->p, new_fib->metric, new_fib->nexthops,
+				      new_fib->nexthop_num, ZEBRA_ROUTE_ADD);
 		listnode_add(rift.fib_routes, new_fib);
 	}
 }
@@ -1319,8 +1392,8 @@ void rift_protocol_finish(void)
 	}
 	if (rift.fib_routes) {
 		for (ALL_LIST_ELEMENTS_RO(rift.fib_routes, node, fib))
-			rift_zebra_send_route(&fib->p, 0, &fib->nexthop,
-					      ZEBRA_ROUTE_DELETE);
+			rift_zebra_send_route(&fib->p, 0, fib->nexthops,
+					      fib->nexthop_num, ZEBRA_ROUTE_DELETE);
 		rift_fib_routes_clear();
 		list_delete(&rift.fib_routes);
 	}
