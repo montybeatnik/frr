@@ -17,6 +17,8 @@ void rift_set_local_level(uint8_t level);
 void rift_set_leaf_level(uint8_t level);
 void rift_set_hello_interval(uint16_t interval);
 void rift_set_hold_time(uint16_t hold_time);
+void rift_set_recompute_delay(uint32_t delay_ms);
+void rift_set_withdraw_on_peer_down(bool enabled);
 
 int rift_peer_set(struct in_addr addr, bool present);
 int rift_local_prefix_set(const struct prefix_ipv4 *p, uint32_t metric,

@@ -126,6 +126,26 @@ DEFPY(rift_hold_time, rift_hold_time_cmd, "rift hold-time (1-180)$hold_time",
 	return CMD_SUCCESS;
 }
 
+DEFPY(rift_recompute_delay, rift_recompute_delay_cmd,
+      "rift recompute-delay (0-5000)$delay",
+      "RIFT global configuration\n"
+      "Set route recomputation debounce delay\n"
+      "Delay in milliseconds\n")
+{
+	rift_set_recompute_delay(delay);
+	return CMD_SUCCESS;
+}
+
+DEFPY(rift_withdraw_on_peer_down, rift_withdraw_on_peer_down_cmd,
+      "[no] rift withdraw-on-peer-down",
+      NO_STR
+      "RIFT global configuration\n"
+      "Immediately withdraw peer-learned state when adjacency drops\n")
+{
+	rift_set_withdraw_on_peer_down(!no);
+	return CMD_SUCCESS;
+}
+
 DEFPY(rift_peer, rift_peer_cmd, "[no] rift peer A.B.C.D$peer",
       NO_STR
       "RIFT global configuration\n"
@@ -181,6 +201,8 @@ void rift_vty_init(void)
 	install_element(CONFIG_NODE, &rift_leaf_level_cmd);
 	install_element(CONFIG_NODE, &rift_hello_interval_cmd);
 	install_element(CONFIG_NODE, &rift_hold_time_cmd);
+	install_element(CONFIG_NODE, &rift_recompute_delay_cmd);
+	install_element(CONFIG_NODE, &rift_withdraw_on_peer_down_cmd);
 	install_element(CONFIG_NODE, &rift_peer_cmd);
 	install_element(CONFIG_NODE, &rift_prefix_cmd);
 }

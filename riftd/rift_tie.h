@@ -41,6 +41,8 @@ struct rift_tie {
 	uint32_t metric;
 	bool self_originated;
 	enum rift_neighbor_direction source_direction;
+	bool has_source_peer;
+	struct in_addr source_peer_addr;
 	time_t updated_at;
 };
 

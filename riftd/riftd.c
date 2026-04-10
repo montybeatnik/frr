@@ -116,6 +116,7 @@ struct rift_ctx {
 	struct list *fib_routes;
 	struct event *t_read;
 	struct event *t_hello;
+	struct event *t_recompute;
 	int sock;
 	uint32_t local_node_id;
 	uint8_t local_level;
@@ -123,6 +124,8 @@ struct rift_ctx {
 	bool leaf_2_leaf_ok;
 	uint16_t hello_interval;
 	uint16_t hold_time;
+	uint32_t recompute_delay_ms;
+	bool withdraw_on_peer_down;
 	uint32_t tx_seq;
 	uint32_t self_tie_seq;
 	struct rift_tie_db tie_db;
@@ -139,6 +142,7 @@ static struct rift_ctx rift = {
 	.peers = NULL,
 	.t_read = NULL,
 	.t_hello = NULL,
+	.t_recompute = NULL,
 	.sock = -1,
 	.local_node_id = 1,
 	.local_level = 0,
@@ -146,6 +150,8 @@ static struct rift_ctx rift = {
 	.leaf_2_leaf_ok = false,
 	.hello_interval = 1,
 	.hold_time = 3,
+	.recompute_delay_ms = 0,
+	.withdraw_on_peer_down = true,
 	.tx_seq = 0,
 	.self_tie_seq = 0,
 };
@@ -157,7 +163,8 @@ static void rift_flood_tie_southbound(const struct rift_tie *tie,
 				      const struct rift_peer *except_peer);
 static void rift_flood_prefix_tie_directional(const struct rift_tie *tie,
 					      const struct rift_peer *source_peer);
-static void rift_reflood_learned_prefix_ties_southbound(void);
+static void rift_reconcile_learned_prefix_ties_southbound(void);
+static void rift_purge_peer_learned_ties(const struct rift_peer *peer);
 static void rift_replay_prefix_ties_to_peer(struct rift_peer *peer);
 static bool rift_prefix_is_covered_by_local_aggregate(const struct rift_tie *tie);
 static void rift_routes_recompute(void);
@@ -200,6 +207,8 @@ rift_peer_set_lie_state(struct rift_peer *peer, enum rift_lie_state new_state,
 		rift_local_prefixes_reoriginate();
 		rift_replay_prefix_ties_to_peer(peer);
 	}
+	if (was_up && !peer->is_up && rift.withdraw_on_peer_down)
+		rift_purge_peer_learned_ties(peer);
 	rift_zebra_sync_routes();
 }
 
@@ -376,7 +385,7 @@ static int rift_route_recompute_cb(const struct rift_tie *tie, void *arg)
 	return 0;
 }
 
-static void rift_routes_recompute(void)
+static void rift_routes_recompute_now(void)
 {
 	struct listnode *node;
 	struct listnode *next;
@@ -392,6 +401,28 @@ static void rift_routes_recompute(void)
 
 	rift_tie_db_foreach(&rift.tie_db, rift_route_recompute_cb, rift.routes);
 	rift_zebra_sync_routes();
+}
+
+static void rift_recompute_timer(struct event *thread)
+{
+	(void)thread;
+	rift.t_recompute = NULL;
+	rift_routes_recompute_now();
+}
+
+static void rift_routes_recompute(void)
+{
+	if (rift.recompute_delay_ms == 0) {
+		event_cancel(&rift.t_recompute);
+		rift_routes_recompute_now();
+		return;
+	}
+
+	if (rift.t_recompute)
+		return;
+
+	event_add_timer_msec(master, rift_recompute_timer, NULL,
+			     rift.recompute_delay_ms, &rift.t_recompute);
 }
 
 static void rift_zebra_init(void)
@@ -430,6 +461,8 @@ static void rift_tie_self_update(void)
 		.level = rift.local_level,
 		.self_originated = true,
 		.source_direction = RIFT_DIR_INVALID,
+		.has_source_peer = false,
+		.source_peer_addr = {},
 		.updated_at = time(NULL),
 	};
 	enum rift_tie_update_action action;
@@ -459,6 +492,8 @@ static void rift_tie_prefix_self_update(const struct rift_local_prefix *lp)
 		.metric = lp->metric,
 		.self_originated = true,
 		.source_direction = RIFT_DIR_INVALID,
+		.has_source_peer = false,
+		.source_peer_addr = {},
 		.updated_at = time(NULL),
 	};
 	enum rift_tie_update_action action;
@@ -504,6 +539,9 @@ static void rift_tie_remote_update(uint32_t node_id, uint8_t level, uint32_t seq
 		.self_originated = false,
 		.source_direction = source_peer ? source_peer->direction
 						: RIFT_DIR_INVALID,
+		.has_source_peer = source_peer != NULL,
+		.source_peer_addr = source_peer ? source_peer->addr
+						: (struct in_addr){},
 		.updated_at = time(NULL),
 	};
 	enum rift_tie_update_action action;
@@ -799,30 +837,79 @@ static void rift_replay_prefix_ties_to_peer(struct rift_peer *peer)
 	rift_tie_db_foreach(&rift.tie_db, rift_prefix_replay_cb, &ctx);
 }
 
-static int rift_reflood_learned_prefix_cb(const struct rift_tie *tie, void *arg)
+static int rift_reconcile_learned_prefix_cb(const struct rift_tie *tie, void *arg)
 {
 	(void)arg;
+	bool flood_southbound;
+	struct rift_tie withdraw = *tie;
 
 	if (tie->key.type != RIFT_TIE_TYPE_PREFIX || !tie->has_prefix)
 		return 0;
 	if (tie->self_originated)
 		return 0;
 
-	if (!rift_should_flood_learned_prefix_southbound(
-		    tie->source_direction,
-		    rift_prefix_is_covered_by_local_aggregate(tie)))
+	flood_southbound = rift_should_flood_learned_prefix_southbound(
+		tie->source_direction, rift_prefix_is_covered_by_local_aggregate(tie));
+	if (flood_southbound) {
+		/* RFC 9692 Section 6.4:
+		 * when not covered by an aggregate, specifics are positively
+		 * disaggregated southbound.
+		 */
+		rift_flood_tie_southbound(tie, NULL);
 		return 0;
+	}
 
-	/* RFC 9692 Section 6.4 policy updates can change whether a learned
-	 * specific must be visible southbound; reflood eligible specifics.
+	/* Covered specifics are explicitly withdrawn southbound so the RIB is
+	 * deterministic after config/topology policy changes.
 	 */
-	rift_flood_tie_southbound(tie, NULL);
+	withdraw.lifetime = 0;
+	rift_flood_tie_southbound(&withdraw, NULL);
 	return 0;
 }
 
-static void rift_reflood_learned_prefix_ties_southbound(void)
+static void rift_reconcile_learned_prefix_ties_southbound(void)
 {
-	rift_tie_db_foreach(&rift.tie_db, rift_reflood_learned_prefix_cb, NULL);
+	rift_tie_db_foreach(&rift.tie_db, rift_reconcile_learned_prefix_cb, NULL);
+}
+
+static void rift_purge_peer_learned_ties(const struct rift_peer *peer)
+{
+	struct listnode *node;
+	struct listnode *next;
+	struct rift_tie *tie;
+	bool removed_any = false;
+
+	if (!peer || !rift.tie_db.ties)
+		return;
+
+	for (ALL_LIST_ELEMENTS(rift.tie_db.ties, node, next, tie)) {
+		struct rift_tie withdraw;
+
+		if (!tie->has_source_peer)
+			continue;
+		if (tie->source_peer_addr.s_addr != peer->addr.s_addr)
+			continue;
+
+		withdraw = *tie;
+		withdraw.lifetime = 0;
+		list_delete_node(rift.tie_db.ties, node);
+		XFREE(MTYPE_TMP, tie);
+		removed_any = true;
+
+		/* Flood withdrawals both ways to avoid stale copies while this
+		 * scaffold lacks full TIDE/TIRE synchronization.
+		 */
+		if (withdraw.key.type == RIFT_TIE_TYPE_PREFIX) {
+			rift_flood_tie_northbound(&withdraw, NULL);
+			rift_flood_tie_southbound(&withdraw, NULL);
+		} else if (withdraw.key.type == RIFT_TIE_TYPE_NODE) {
+			rift_flood_tie_northbound(&withdraw, NULL);
+			rift_flood_tie_southbound(&withdraw, NULL);
+		}
+	}
+
+	if (removed_any)
+		rift_routes_recompute();
 }
 
 static void rift_hello_timer(struct event *thread)
@@ -961,6 +1048,8 @@ static void rift_rx_read(struct event *thread)
 			tie.metric = 0;
 			tie.self_originated = false;
 			tie.source_direction = peer->direction;
+			tie.has_source_peer = true;
+			tie.source_peer_addr = peer->addr;
 			tie.updated_at = time(NULL);
 
 			if (tie_type == RIFT_TIE_TYPE_NODE) {
@@ -1055,6 +1144,7 @@ void rift_protocol_finish(void)
 
 	event_cancel(&rift.t_read);
 	event_cancel(&rift.t_hello);
+	event_cancel(&rift.t_recompute);
 
 	if (rift.sock >= 0) {
 		close(rift.sock);
@@ -1099,7 +1189,7 @@ void rift_set_local_level(uint8_t level)
 	rift.local_level = level;
 	rift_tie_self_update();
 	rift_local_prefixes_reoriginate();
-	rift_reflood_learned_prefix_ties_southbound();
+	rift_reconcile_learned_prefix_ties_southbound();
 }
 
 void rift_set_leaf_level(uint8_t level)
@@ -1115,6 +1205,17 @@ void rift_set_hello_interval(uint16_t interval)
 void rift_set_hold_time(uint16_t hold_time)
 {
 	rift.hold_time = hold_time;
+}
+
+void rift_set_recompute_delay(uint32_t delay_ms)
+{
+	rift.recompute_delay_ms = delay_ms;
+	rift_routes_recompute();
+}
+
+void rift_set_withdraw_on_peer_down(bool enabled)
+{
+	rift.withdraw_on_peer_down = enabled;
 }
 
 int rift_peer_set(struct in_addr addr, bool present)
@@ -1140,6 +1241,8 @@ int rift_peer_set(struct in_addr addr, bool present)
 	if (!peer)
 		return 0;
 
+	if (peer->is_up && rift.withdraw_on_peer_down)
+		rift_purge_peer_learned_ties(peer);
 	listnode_delete(rift.peers, peer);
 	XFREE(MTYPE_TMP, peer);
 	rift_zebra_sync_routes();
@@ -1167,7 +1270,7 @@ int rift_local_prefix_set(const struct prefix_ipv4 *p, uint32_t metric,
 		lp->metric = metric;
 		lp->seq = ++rift.self_tie_seq;
 		rift_tie_prefix_self_update(lp);
-		rift_reflood_learned_prefix_ties_southbound();
+		rift_reconcile_learned_prefix_ties_southbound();
 		return 0;
 	}
 
@@ -1191,13 +1294,15 @@ int rift_local_prefix_set(const struct prefix_ipv4 *p, uint32_t metric,
 			.metric = 0,
 			.self_originated = true,
 			.source_direction = RIFT_DIR_INVALID,
+			.has_source_peer = false,
+			.source_peer_addr = {},
 			.updated_at = time(NULL),
 		};
 
 		(void)rift_tie_db_remove(&rift.tie_db, &tie.key);
 		rift_routes_recompute();
 		rift_flood_prefix_tie_directional(&tie, NULL);
-		rift_reflood_learned_prefix_ties_southbound();
+		rift_reconcile_learned_prefix_ties_southbound();
 	}
 
 	listnode_delete(rift.local_prefixes, lp);
@@ -1217,6 +1322,10 @@ void rift_show_status(struct vty *vty)
 	vty_out(vty, "  leaf-level: %u\n", rift.leaf_level);
 	vty_out(vty, "  hello-interval: %u\n", rift.hello_interval);
 	vty_out(vty, "  hold-time: %u\n", rift.hold_time);
+	vty_out(vty, "  recompute-delay-ms: %" PRIu32 "\n",
+		rift.recompute_delay_ms);
+	vty_out(vty, "  withdraw-on-peer-down: %s\n",
+		rift.withdraw_on_peer_down ? "enabled" : "disabled");
 	vty_out(vty, "  lie-udp-port: %u\n", RIFT_LIE_UDP_PORT);
 	vty_out(vty, "  udp-socket: %s\n", rift.sock >= 0 ? "up" : "down");
 	vty_out(vty, "  zebra-client: %s\n",
@@ -1267,6 +1376,9 @@ void rift_show_config(struct vty *vty)
 	vty_out(vty, "rift leaf-level %u\n", rift.leaf_level);
 	vty_out(vty, "rift hello-interval %u\n", rift.hello_interval);
 	vty_out(vty, "rift hold-time %u\n", rift.hold_time);
+	vty_out(vty, "rift recompute-delay %u\n", rift.recompute_delay_ms);
+	if (!rift.withdraw_on_peer_down)
+		vty_out(vty, "no rift withdraw-on-peer-down\n");
 
 	if (rift.peers) {
 		for (ALL_LIST_ELEMENTS_RO(rift.peers, node, peer)) {
