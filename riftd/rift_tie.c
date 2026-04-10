@@ -200,7 +200,8 @@ void rift_tie_db_foreach(const struct rift_tie_db *db, rift_tie_iter_cb cb,
 	}
 }
 
-void rift_tie_db_show(struct vty *vty, const struct rift_tie_db *db, bool detail)
+void rift_tie_db_show(struct vty *vty, const struct rift_tie_db *db, bool detail,
+		      rift_tie_origin_name_cb name_cb, void *name_cb_arg)
 {
 	struct listnode *node;
 	struct rift_tie *tie;
@@ -216,15 +217,22 @@ void rift_tie_db_show(struct vty *vty, const struct rift_tie_db *db, bool detail
 	if (!detail || !db->ties || listcount(db->ties) == 0)
 		return;
 
-	vty_out(vty, "%-10s %-6s %-8s %-8s %-9s %-5s %-8s\n", "Originator",
-		"Type", "TIE-NR", "Seq", "Lifetime", "Lvl", "Age");
+	vty_out(vty, "%-10s %-20s %-6s %-8s %-8s %-9s %-5s %-8s\n",
+		"Originator", "Node", "Type", "TIE-NR", "Seq", "Lifetime",
+		"Lvl", "Age");
 	for (ALL_LIST_ELEMENTS_RO(db->ties, node, tie)) {
 		char prefixbuf[INET_ADDRSTRLEN];
+		char namebuf[96];
+		const char *name = "-";
 
-		vty_out(vty, "%-10" PRIu32 " %-6u %-8" PRIu32 " %-8" PRIu32
+		if (name_cb)
+			name = name_cb(tie->key.originator, tie->level, namebuf,
+				       sizeof(namebuf), name_cb_arg);
+
+		vty_out(vty, "%-10" PRIu32 " %-20s %-6u %-8" PRIu32 " %-8" PRIu32
 			 " %-9" PRIu32 " %-5u %-8ld",
-			tie->key.originator, tie->key.type, tie->key.tie_nr,
-			tie->seq, tie->lifetime, tie->level,
+			tie->key.originator, name ? name : "-", tie->key.type,
+			tie->key.tie_nr, tie->seq, tie->lifetime, tie->level,
 			(long)(now - tie->updated_at));
 		if (tie->key.type == RIFT_TIE_TYPE_PREFIX && tie->has_prefix) {
 			prefixbuf[0] = '\0';

@@ -200,24 +200,41 @@ static const char *rift_role_suffix_for_level(uint8_t level)
 	return (level == rift.leaf_level) ? "_leaf" : "_spine";
 }
 
-static const char *rift_neighbor_name_display(const struct rift_peer *peer,
-					      char *buf, size_t buflen)
+static const char *rift_node_name_display(uint32_t node_id, uint8_t level,
+					  char *buf, size_t buflen)
 {
 	const struct rift_node_name *entry;
 	const char *suffix;
 
-	if (!peer || !buf || buflen == 0)
+	if (!buf || buflen == 0)
 		return "-";
-	if (peer->last_rx_node_id == 0)
+	if (node_id == 0)
 		return "-";
 
-	entry = rift_node_name_lookup(peer->last_rx_node_id);
+	entry = rift_node_name_lookup(node_id);
 	if (!entry)
 		return "-";
 
-	suffix = rift_role_suffix_for_level(peer->last_rx_level);
+	suffix = rift_role_suffix_for_level(level);
 	snprintf(buf, buflen, "%s%s", entry->name, suffix);
 	return buf;
+}
+
+static const char *rift_neighbor_name_display(const struct rift_peer *peer,
+					      char *buf, size_t buflen)
+{
+	if (!peer)
+		return "-";
+	return rift_node_name_display(peer->last_rx_node_id, peer->last_rx_level,
+				      buf, buflen);
+}
+
+static const char *rift_tie_origin_name_display(uint32_t originator, uint8_t level,
+						char *buf, size_t buflen,
+						void *arg)
+{
+	(void)arg;
+	return rift_node_name_display(originator, level, buf, buflen);
 }
 
 static void rift_peer_set_state(struct rift_peer *peer, bool up)
@@ -1597,5 +1614,6 @@ void rift_show_neighbors_detail(struct vty *vty)
 
 void rift_show_tie_db(struct vty *vty, bool detail)
 {
-	rift_tie_db_show(vty, &rift.tie_db, detail);
+	rift_tie_db_show(vty, &rift.tie_db, detail, rift_tie_origin_name_display,
+			 NULL);
 }

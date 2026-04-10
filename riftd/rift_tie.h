@@ -70,8 +70,12 @@ int rift_tie_db_upsert(struct rift_tie_db *db, const struct rift_tie *tie,
 bool rift_tie_db_remove(struct rift_tie_db *db, const struct rift_tie_key *key);
 size_t rift_tie_db_expire(struct rift_tie_db *db, time_t now);
 typedef int (*rift_tie_iter_cb)(const struct rift_tie *tie, void *arg);
+typedef const char *(*rift_tie_origin_name_cb)(uint32_t originator, uint8_t level,
+					       char *buf, size_t buflen,
+					       void *arg);
 void rift_tie_db_foreach(const struct rift_tie_db *db, rift_tie_iter_cb cb,
 			 void *arg);
-void rift_tie_db_show(struct vty *vty, const struct rift_tie_db *db, bool detail);
+void rift_tie_db_show(struct vty *vty, const struct rift_tie_db *db, bool detail,
+		      rift_tie_origin_name_cb name_cb, void *name_cb_arg);
 
 #endif /* FRR_RIFTD_RIFT_TIE_H */
